@@ -19,4 +19,6 @@ public interface JpaFilesAmazonS3Repository extends JpaRepository<FilesAmazonS3E
     List<FilesAmazonS3Entity> findByKeyAndBucketAwsId(String key, Long bucketAwsId);
 
     long countByS3ObjectId(Long s3ObjectId);
+
+    List<FilesAmazonS3Entity> findByS3ObjectId(Long s3ObjectId);
 }

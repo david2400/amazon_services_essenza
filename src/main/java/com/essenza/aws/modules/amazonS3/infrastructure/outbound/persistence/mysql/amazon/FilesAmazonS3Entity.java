@@ -16,6 +16,7 @@ import java.time.Instant;
         indexes = {
                 @Index(name = "idx_s3_files_key_bucket", columnList = "`key`, bucket_aws_id"),
                 @Index(name = "idx_s3_files_document_id", columnList = "document_id"),
+                @Index(name = "idx_s3_files_document_parent", columnList = "document_id, parent_id"),
                 @Index(name = "idx_s3_files_bucket_aws_id", columnList = "bucket_aws_id"),
                 @Index(name = "idx_s3_files_parent_id", columnList = "parent_id"),
                 @Index(name = "idx_s3_files_s3_object_id", columnList = "s3_object_id")

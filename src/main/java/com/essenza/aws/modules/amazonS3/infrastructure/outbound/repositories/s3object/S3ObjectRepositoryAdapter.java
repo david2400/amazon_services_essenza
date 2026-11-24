@@ -20,6 +20,7 @@ public class S3ObjectRepositoryAdapter implements S3ObjectRepository {
     @Override
     public S3ObjectDto save(S3ObjectDto input) {
         var entity = mapper.toEntity(input);
+        entity.setActiveHash(input.getContentHash());
         var saved = jpaRepository.save(entity);
         return mapper.toDto(saved);
     }
@@ -31,7 +32,7 @@ public class S3ObjectRepositoryAdapter implements S3ObjectRepository {
 
     @Override
     public Optional<S3ObjectDto> findByBucketAwsIdAndContentHash(Long bucketAwsId, String contentHash) {
-        return jpaRepository.findByBucketAwsIdAndContentHash(bucketAwsId, contentHash).map(mapper::toDto);
+        return jpaRepository.findFirstByBucketAwsIdAndContentHashOrderByIdAsc(bucketAwsId, contentHash).map(mapper::toDto);
     }
 
     @Override

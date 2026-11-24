@@ -11,11 +11,14 @@ import com.essenza.aws.modules.amazonS3.application.input.files_amazon.FindFiles
 import com.essenza.aws.modules.amazonS3.application.input.files_amazon.FindFilesAmazonS3ByDocumentIdUseCase;
 import com.essenza.aws.modules.amazonS3.application.input.files_amazon.FindFilesAmazonS3ByBucketAwsIdUseCase;
 import com.essenza.aws.modules.amazonS3.application.input.files_amazon.FindFilesAmazonS3ByParentIdUseCase;
+import com.essenza.aws.modules.amazonS3.application.input.files_amazon.FindFileReferencesUseCase;
+import com.essenza.aws.modules.amazonS3.application.input.files_amazon.FindS3ObjectsByBucketAwsIdUseCase;
 import com.essenza.aws.modules.amazonS3.application.input.files_amazon.LinkFileToBucketUseCase;
 import com.essenza.aws.modules.amazonS3.domain.dto.files_amazons3.CreateFilesAmazonS3Dto;
 import com.essenza.aws.modules.amazonS3.domain.dto.files_amazons3.FilesAmazonS3Dto;
 import com.essenza.aws.modules.amazonS3.domain.dto.files_amazons3.LinkFilesAmazonS3Dto;
-import com.essenza.aws.modules.amazonS3.domain.dto.files_amazons3.UpdateFilesAmazonS3Dto;
+import com.essenza.aws.modules.amazonS3.domain.dto.files_amazons3.UpdateFileMetadataDto;
+import com.essenza.aws.modules.amazonS3.domain.dto.s3object.S3ObjectDto;
 import com.essenza.aws.modules.amazonS3.domain.model.S3ObjectStream;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -67,6 +70,8 @@ public class FilesAmazonS3Controller {
     private final FindFilesAmazonS3ByBucketAwsIdUseCase findByBucketAwsIdUseCase;
     private final FindFilesAmazonS3ByParentIdUseCase findByParentIdUseCase;
     private final LinkFileToBucketUseCase linkFileToBucketUseCase;
+    private final FindFileReferencesUseCase findFileReferencesUseCase;
+    private final FindS3ObjectsByBucketAwsIdUseCase findS3ObjectsByBucketAwsIdUseCase;
 
     @PostMapping("/subir_archivo")
     @Operation(summary = "Permite subir archivos a Amazon S3", responses = {
@@ -123,18 +128,33 @@ public class FilesAmazonS3Controller {
     }
 
     @PostMapping("/vincular/{id}")
-    @Operation(summary = "Vincular archivo a otro bucket/proyecto",
-            description = "Crea una referencia del archivo existente en otro bucket_aws_id sin volver a subir el contenido a S3",
+    @Operation(summary = "Vincular archivo a uno o varios buckets/proyectos",
+            description = "Crea referencias del archivo existente en otros bucket_aws_id sin volver a subir el contenido a S3. Idempotente por bucket destino.",
             responses = {
                     @ApiResponse(description = "Archivo vinculado con exito", responseCode = "200"),
                     @ApiResponse(description = "Archivo o bucket destino no encontrado", responseCode = "404")
             })
-    public FilesAmazonS3Dto vincular(@PathVariable("id") @Min(1) Long id,
-                                     @RequestParam("bucket_aws_id") @NotNull @Min(1) Long bucketAwsId,
-                                     @Valid @RequestBody LinkFilesAmazonS3Dto meta) {
-        FilesAmazonS3Dto linked = linkFileToBucketUseCase.link(id, bucketAwsId, meta);
-        log.info("Archivo {} vinculado al bucket_aws_id {} como referencia {}", id, bucketAwsId, linked.getId());
+    public java.util.List<FilesAmazonS3Dto> vincular(@PathVariable("id") @Min(1) Long id,
+                                                     @RequestParam("bucket_aws_id") @NotNull java.util.List<Long> bucketAwsIds,
+                                                     @Valid @RequestBody LinkFilesAmazonS3Dto meta) {
+        java.util.List<FilesAmazonS3Dto> linked = linkFileToBucketUseCase.linkAll(id, bucketAwsIds, meta);
+        log.info("Archivo {} vinculado a {} bucket(s)", id, linked.size());
         return linked;
+    }
+
+    @GetMapping("/{id}/referencias")
+    @Operation(summary = "Referencias del mismo objeto físico",
+            description = "Lista todas las referencias lógicas (proyectos) que usan el mismo archivo físico")
+    public java.util.List<FilesAmazonS3Dto> referencias(@PathVariable("id") @Min(1) Long id) {
+        return findFileReferencesUseCase.findReferences(id);
+    }
+
+    @GetMapping("/objetos")
+    @Operation(summary = "Inventario físico de objetos S3",
+            description = "Objetos físicos almacenados en un bucket registrado (paginado)")
+    public Page<S3ObjectDto> objetos(@RequestParam("bucket_aws_id") @NotNull @Min(1) Long bucketAwsId,
+                                     @ParameterObject @PageableDefault(size = 20) Pageable pageable) {
+        return findS3ObjectsByBucketAwsIdUseCase.findObjectsByBucketAwsId(bucketAwsId, pageable);
     }
 
     @GetMapping("/crear_url")
@@ -174,9 +194,11 @@ public class FilesAmazonS3Controller {
     }
 
     @PutMapping("/actualizar/{id}")
-    @Operation(summary = "Actualizar metadatos del archivo")
-    public FilesAmazonS3Dto actualizar(@PathVariable("id") Long id,
-                                       @Valid @RequestBody UpdateFilesAmazonS3Dto dto) {
+    @Operation(summary = "Actualizar metadatos del archivo",
+            description = "Solo acepta metadatos de negocio (documentId, parentId, reference, expirationDate). "
+                    + "Los datos físicos (key, bucket, objeto S3, hash, URL) no son editables y se ignoran si se envían.")
+    public FilesAmazonS3Dto actualizar(@PathVariable("id") @Min(1) Long id,
+                                       @Valid @RequestBody UpdateFileMetadataDto dto) {
         return updateFilesAmazonS3UseCase.update(id, dto);
     }
 

@@ -34,6 +34,8 @@ Respuestas de error (JSON `{timestamp, status, error, message}`):
 
 Al borrar, el objeto se elimina de S3 y la fila de `amazon_s3_files` queda con soft delete (`deleted = 1`);
 un segundo borrado de la misma clave responde 404.
+Si el mismo archivo físico está vinculado o deduplicado en otro `bucket_aws_id`, el objeto se conserva en S3
+hasta que se borre su última referencia (solo se borran las filas de esa clave en ese `bucketAwsId`).
 
 ## Cabeceras con las que se guardan los objetos
 

@@ -1,7 +1,10 @@
 package com.essenza.aws.modules.amazonS3.infrastructure.outbound.storage;
 
 import com.essenza.aws.modules.amazonS3.application.output.storage.S3StorageGateway;
+import com.essenza.aws.modules.amazonS3.domain.model.PresignedUpload;
 import com.essenza.aws.modules.amazonS3.domain.model.S3ObjectStream;
+import com.essenza.aws.modules.amazonS3.domain.model.StoredObjectInfo;
+import com.essenza.aws.modules.amazonS3.domain.model.StoredObjectSummary;
 import com.essenza.aws.modules.amazonS3.domain.model.S3UploadResult;
 import com.essenza.aws.shared.config.AwsProperties;
 import com.essenza.aws.shared.exceptions.AwsServiceException;
@@ -13,16 +16,34 @@ import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.ChecksumAlgorithm;
+import software.amazon.awssdk.services.s3.model.ChecksumMode;
+import software.amazon.awssdk.services.s3.model.GetObjectTaggingRequest;
+import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
+import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
+import software.amazon.awssdk.services.s3.model.S3Object;
+import software.amazon.awssdk.services.s3.model.Tag;
 import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.model.ServerSideEncryption;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
+import software.amazon.awssdk.services.s3.presigner.model.PresignedPutObjectRequest;
+import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignRequest;
 
 import java.io.InputStream;
 import java.time.Duration;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Component
@@ -45,7 +66,8 @@ public class AwsS3StorageGateway implements S3StorageGateway {
                                  String key,
                                  String contentType,
                                  InputStream content,
-                                 long contentLength) {
+                                 long contentLength,
+                                 String sha256Hex) {
         try {
             PutObjectRequest.Builder request = PutObjectRequest.builder()
                     .bucket(bucket)
@@ -60,6 +82,20 @@ public class AwsS3StorageGateway implements S3StorageGateway {
             String contentDisposition = headersPolicy.contentDispositionFor(key);
             if (contentDisposition != null) {
                 request.contentDisposition(contentDisposition);
+            }
+
+            // Integridad extremo a extremo: S3 recalcula el SHA-256 y rechaza la subida si no coincide.
+            if (sha256Hex != null && !sha256Hex.isBlank()) {
+                request.checksumAlgorithm(ChecksumAlgorithm.SHA256)
+                        .checksumSHA256(Base64.getEncoder().encodeToString(HexFormat.of().parseHex(sha256Hex)));
+            }
+
+            // SSE-KMS con llave propia (opcional). Bucket Key reduce las llamadas a KMS y su costo.
+            String kmsKeyId = awsProperties.getS3().getKmsKeyId();
+            if (kmsKeyId != null && !kmsKeyId.isBlank()) {
+                request.serverSideEncryption(ServerSideEncryption.AWS_KMS)
+                        .ssekmsKeyId(kmsKeyId.trim())
+                        .bucketKeyEnabled(true);
             }
 
             var response = s3Client.putObject(request.build(), RequestBody.fromInputStream(content, contentLength));
@@ -127,6 +163,114 @@ public class AwsS3StorageGateway implements S3StorageGateway {
     }
 
     /** Traduce errores del SDK a {@link AwsServiceException} conservando el código de error de AWS. */
+    @Override
+    public PresignedUpload presignPut(String bucket, String key, String contentType, long contentLength,
+                                      String sha256Hex, Duration ttl) {
+        try {
+            PutObjectRequest.Builder put = PutObjectRequest.builder()
+                    .bucket(bucket)
+                    .key(key)
+                    .contentType(headersPolicy.resolveContentType(key, contentType))
+                    .contentLength(contentLength)
+                    .checksumSHA256(Base64.getEncoder().encodeToString(HexFormat.of().parseHex(sha256Hex)));
+            String cacheControl = headersPolicy.cacheControlFor(key);
+            if (cacheControl != null) {
+                put.cacheControl(cacheControl);
+            }
+            String kmsKeyId = awsProperties.getS3().getKmsKeyId();
+            if (kmsKeyId != null && !kmsKeyId.isBlank()) {
+                put.serverSideEncryption(ServerSideEncryption.AWS_KMS)
+                        .ssekmsKeyId(kmsKeyId.trim())
+                        .bucketKeyEnabled(true);
+            }
+            PresignedPutObjectRequest presigned = s3Presigner.presignPutObject(PutObjectPresignRequest.builder()
+                    .signatureDuration(ttl)
+                    .putObjectRequest(put.build())
+                    .build());
+            // "host" lo pone el cliente HTTP; el resto son cabeceras firmadas que el cliente debe enviar.
+            Map<String, java.util.List<String>> headers = presigned.signedHeaders().entrySet().stream()
+                    .filter(entry -> !"host".equalsIgnoreCase(entry.getKey()))
+                    .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+            return new PresignedUpload(presigned.url().toExternalForm(), headers, presigned.expiration());
+        } catch (Exception e) {
+            throw translate("Failed to create presigned upload URL", e);
+        }
+    }
+
+    @Override
+    public Optional<StoredObjectInfo> head(String bucket, String key) {
+        try {
+            HeadObjectResponse response = s3Client.headObject(HeadObjectRequest.builder()
+                    .bucket(bucket)
+                    .key(key)
+                    .checksumMode(ChecksumMode.ENABLED)
+                    .build());
+            return Optional.of(new StoredObjectInfo(response.contentLength(), response.checksumSHA256(),
+                    response.eTag(), response.contentType()));
+        } catch (NoSuchKeyException e) {
+            return Optional.empty();
+        } catch (S3Exception e) {
+            if (e.statusCode() == 404) {
+                return Optional.empty();
+            }
+            throw translate("Failed to read object metadata from S3", e);
+        } catch (Exception e) {
+            throw translate("Failed to read object metadata from S3", e);
+        }
+    }
+
+    @Override
+    public byte[] readPrefix(String bucket, String key, int maxBytes) {
+        try {
+            return s3Client.getObjectAsBytes(GetObjectRequest.builder()
+                            .bucket(bucket)
+                            .key(key)
+                            .range("bytes=0-" + (maxBytes - 1))
+                            .build())
+                    .asByteArray();
+        } catch (NoSuchKeyException e) {
+            throw new NotFoundException("El archivo no existe en Amazon S3: " + key);
+        } catch (Exception e) {
+            throw translate("Failed to read object from S3", e);
+        }
+    }
+
+    @Override
+    public List<StoredObjectSummary> list(String bucket, String prefix, int maxKeys) {
+        try {
+            List<StoredObjectSummary> result = new ArrayList<>();
+            String token = null;
+            do {
+                ListObjectsV2Response page = s3Client.listObjectsV2(ListObjectsV2Request.builder()
+                        .bucket(bucket)
+                        .prefix(prefix == null || prefix.isBlank() ? null : prefix)
+                        .continuationToken(token)
+                        .maxKeys(Math.min(1000, maxKeys - result.size()))
+                        .build());
+                for (S3Object object : page.contents()) {
+                    result.add(new StoredObjectSummary(object.key(), object.size(), object.lastModified()));
+                }
+                token = Boolean.TRUE.equals(page.isTruncated()) ? page.nextContinuationToken() : null;
+            } while (token != null && result.size() < maxKeys);
+            return result;
+        } catch (Exception e) {
+            throw translate("Failed to list objects in S3", e);
+        }
+    }
+
+    @Override
+    public Map<String, String> tags(String bucket, String key) {
+        try {
+            return s3Client.getObjectTagging(GetObjectTaggingRequest.builder().bucket(bucket).key(key).build())
+                    .tagSet().stream()
+                    .collect(Collectors.toMap(Tag::key, Tag::value, (a, b) -> b));
+        } catch (NoSuchKeyException e) {
+            throw new NotFoundException("El archivo no existe en Amazon S3: " + key);
+        } catch (Exception e) {
+            throw translate("Failed to read object tags from S3", e);
+        }
+    }
+
     private AwsServiceException translate(String message, Exception e) {
         if (e instanceof S3Exception s3Exception && s3Exception.awsErrorDetails() != null) {
             String code = s3Exception.awsErrorDetails().errorCode();

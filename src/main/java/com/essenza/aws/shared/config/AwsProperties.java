@@ -80,5 +80,163 @@ public class AwsProperties {
         /** TTL máximo permitido para URLs prefirmadas de descarga. */
         @NotNull
         private Duration presignedUrlMaxTtl = Duration.ofHours(1);
+
+        /**
+         * Base de las URLs permanentes de documentos públicos, p. ej. el dominio de CloudFront
+         * {@code https://cdn.tu-dominio.com}. Vacío = URL regional de S3. Variable: AWS_S3_PUBLIC_BASE_URL.
+         */
+        private String publicBaseUrl;
+
+        /**
+         * Endpoint propio de S3 (LocalStack, MinIO) para desarrollo y pruebas, p. ej.
+         * {@code http://localhost:4566}. Vacío en AWS. Variable: AWS_S3_ENDPOINT_OVERRIDE.
+         */
+        private String endpointOverride;
+
+        /**
+         * ARN o alias de la llave KMS para cifrar los objetos (SSE-KMS con Bucket Key).
+         * Vacío: no se envía cabecera de cifrado y aplica el cifrado por defecto del bucket
+         * (SSE-S3 como mínimo). Variable: AWS_S3_KMS_KEY_ID.
+         */
+        private String kmsKeyId;
+
+        /**
+         * Tipos MIME rechazados siempre, según el contenido real del archivo (no la extensión):
+         * ejecutables y scripts. Los tipos documentales pueden restringir más con allowed_mime_types.
+         */
+        private List<String> deniedMimeTypes = new ArrayList<>(List.of(
+                "application/x-msdownload",
+                "application/x-dosexec",
+                "application/x-msdos-program",
+                "application/x-executable",
+                "application/x-elf",
+                "application/x-mach-binary",
+                "application/x-sharedlib",
+                "application/java-archive",
+                "application/java-vm",
+                "application/x-sh",
+                "application/x-bat",
+                "application/x-msi",
+                "application/vnd.microsoft.portable-executable"));
+
+        /** Carga directa a S3 con URL prefirmada (API v2). */
+        @NotNull
+        private DirectUpload directUpload = new DirectUpload();
+
+        /** Antivirus de los archivos subidos. */
+        @NotNull
+        private Scan scan = new Scan();
+
+        /** Retiro gradual de la API v1 (/files-amazon). */
+        @NotNull
+        private V1 v1 = new V1();
+
+        @Data
+        public static class V1 {
+            /** Envía las cabeceras Deprecation/Sunset/Link en la v1. Variable: AWS_S3_V1_DEPRECATED. */
+            private boolean deprecated = false;
+
+            /** Fecha desde la que la v1 se considera deprecada (cabecera Deprecation). */
+            private java.time.LocalDate deprecatedSince;
+
+            /** Fecha prevista de retiro (cabecera Sunset). Variable: AWS_S3_V1_SUNSET (aaaa-mm-dd). */
+            private java.time.LocalDate sunset;
+
+            /** URL de la guía de migración (cabecera Link rel="deprecation"). */
+            private String migrationGuideUrl;
+        }
+
+        /** Eventos de documentos en SNS. */
+        @NotNull
+        private Events events = new Events();
+
+        @Data
+        public static class Events {
+            /** ARN del tópico SNS. Vacío = no se publican eventos. Variable: AWS_S3_EVENTS_TOPIC_ARN. */
+            private String topicArn;
+        }
+
+        /** Retención, purga y tareas de mantenimiento. */
+        @NotNull
+        private Retention retention = new Retention();
+
+        @Data
+        public static class DirectUpload {
+            /** Vigencia de la URL de subida. Variable: AWS_S3_DIRECT_UPLOAD_TTL. */
+            @NotNull
+            private Duration ttl = Duration.ofMinutes(15);
+
+            /** Tamaño máximo de un PUT directo (S3 admite hasta 5 GB en un solo PUT). */
+            @Min(1)
+            private long maxSizeBytes = 5L * 1024 * 1024 * 1024;
+
+            /** Bytes que se leen del objeto subido para detectar su tipo real. */
+            @Min(512)
+            private int inspectBytes = 8192;
+        }
+
+        @Data
+        public static class Scan {
+
+            public enum Mode { OFF, GUARDDUTY }
+
+            /**
+             * OFF: sin antivirus. GUARDDUTY: las versiones subidas quedan PENDING_SCAN hasta que
+             * GuardDuty Malware Protection for S3 etiqueta el objeto. Variable: AWS_S3_SCAN_MODE.
+             */
+            @NotNull
+            private Mode mode = Mode.OFF;
+
+            /** Etiqueta que escribe GuardDuty en el objeto. */
+            @NotNull
+            private String tagKey = "GuardDutyMalwareScanStatus";
+
+            /** Valor de la etiqueta cuando no se encontró malware. */
+            @NotNull
+            private String cleanValue = "NO_THREATS_FOUND";
+
+            /** Valores que rechazan el archivo. Otros valores (FAILED, ACCESS_DENIED...) se reintentan. */
+            private List<String> rejectValues = new ArrayList<>(List.of("THREATS_FOUND"));
+
+            /** Si tras este tiempo no hay resultado, la versión se rechaza. */
+            @NotNull
+            private Duration timeout = Duration.ofHours(2);
+        }
+
+        @Data
+        public static class Retention {
+
+            /** Activa las tareas programadas (purga, antivirus, cargas abandonadas). Variable: AWS_S3_JOBS_ENABLED. */
+            private boolean jobsEnabled = true;
+
+            /** Días que un documento borrado conserva su contenido antes de la purga física. */
+            @Min(0)
+            private int purgeAfterDays = 30;
+
+            /** Documentos que procesa cada ejecución de la purga. */
+            @Min(1)
+            private int batchSize = 100;
+        }
+
+        /** Autorización por aplicativo sobre buckets y archivos. */
+        @NotNull
+        private Authorization authorization = new Authorization();
+
+        @Data
+        public static class Authorization {
+
+            public enum Mode { OFF, OBSERVE, ENFORCE }
+
+            /** OFF, OBSERVE (solo registra) o ENFORCE (rechaza). Variable: AWS_S3_AUTHZ_MODE. */
+            @NotNull
+            private Mode mode = Mode.OBSERVE;
+
+            /** Claim del token que debe coincidir con bucket_aws.application_id. Variable: AWS_S3_AUTHZ_APPLICATION_CLAIM. */
+            @NotNull
+            private String applicationClaim = "user_application_id";
+
+            /** Los tokens de servicio (servidor a servidor) no se restringen por aplicativo. */
+            private boolean serviceTokensBypass = true;
+        }
     }
 }

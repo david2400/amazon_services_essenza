@@ -10,7 +10,7 @@ import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
-import software.amazon.awssdk.core.retry.RetryPolicy;
+import software.amazon.awssdk.awscore.retry.AwsRetryStrategy;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sns.SnsAsyncClient;
 import software.amazon.awssdk.services.sns.SnsClient;
@@ -34,8 +34,11 @@ public class SnsClientConfig {
         return ClientOverrideConfiguration.builder()
                 .apiCallTimeout(sns.getApiCallTimeout())
                 .apiCallAttemptTimeout(sns.getApiCallAttemptTimeout())
-                .retryPolicy(RetryPolicy.builder()
-                        .numRetries(sns.getMaxRetries())
+                // Estrategia estándar (RetryPolicy está deprecado desde el SDK 2.26).
+                // max-retries son reintentos: los intentos totales son reintentos + 1.
+                .retryStrategy(AwsRetryStrategy.standardRetryStrategy()
+                        .toBuilder()
+                        .maxAttempts(sns.getMaxRetries() + 1)
                         .build())
                 .build();
     }

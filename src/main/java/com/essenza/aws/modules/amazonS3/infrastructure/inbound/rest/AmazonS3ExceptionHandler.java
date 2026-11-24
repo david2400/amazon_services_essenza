@@ -1,5 +1,6 @@
 package com.essenza.aws.modules.amazonS3.infrastructure.inbound.rest;
 
+import com.essenza.aws.modules.amazonS3.domain.exception.DocumentNotReadyException;
 import com.essenza.aws.shared.exceptions.GlobalExceptionHandler.ErrorResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.Ordered;
@@ -23,6 +24,12 @@ import java.time.Instant;
 @Order(Ordered.HIGHEST_PRECEDENCE)
 @RestControllerAdvice(basePackages = "com.essenza.aws.modules.amazonS3")
 public class AmazonS3ExceptionHandler {
+
+    /** Documento o carga aún en proceso (antivirus, PUT sin terminar): el cliente debe reintentar. */
+    @ExceptionHandler(DocumentNotReadyException.class)
+    public ResponseEntity<ErrorResponse> handleNotReady(DocumentNotReadyException ex) {
+        return build(HttpStatus.CONFLICT, ex.getMessage());
+    }
 
     @ExceptionHandler(NoSuchKeyException.class)
     public ResponseEntity<ErrorResponse> handleNoSuchKey(NoSuchKeyException ex) {

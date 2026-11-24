@@ -63,6 +63,11 @@ public class FilesAmazonS3RepositoryAdapter implements FilesAmazonS3Repository {
     }
 
     @Override
+    public List<FilesAmazonS3Dto> findByS3ObjectId(Long s3ObjectId) {
+        return jpaRepository.findByS3ObjectId(s3ObjectId).stream().map(mapper::toDto).toList();
+    }
+
+    @Override
     public Page<FilesAmazonS3Dto> findAll(Pageable pageable) {
         return jpaRepository.findAll(pageable).map(mapper::toDto);
     }

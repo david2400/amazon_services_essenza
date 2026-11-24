@@ -7,6 +7,8 @@ import com.essenza.aws.modules.amazonS3.application.input.files_amazon.FindFiles
 import com.essenza.aws.modules.amazonS3.application.input.files_amazon.FindFilesAmazonS3ByDocumentIdUseCase;
 import com.essenza.aws.modules.amazonS3.application.input.files_amazon.FindFilesAmazonS3ByParentIdUseCase;
 import com.essenza.aws.modules.amazonS3.application.input.files_amazon.FindFilesAmazonS3UseCase;
+import com.essenza.aws.modules.amazonS3.application.input.files_amazon.FindFileReferencesUseCase;
+import com.essenza.aws.modules.amazonS3.application.input.files_amazon.FindS3ObjectsByBucketAwsIdUseCase;
 import com.essenza.aws.modules.amazonS3.application.input.files_amazon.LinkFileToBucketUseCase;
 import com.essenza.aws.modules.amazonS3.application.input.files_amazon.ReplaceFileUseCase;
 import com.essenza.aws.modules.amazonS3.application.input.files_amazon.UpdateDocumentIdUseCase;
@@ -64,7 +66,9 @@ class FilesAmazonS3ControllerTest {
                 mock(FindFilesAmazonS3ByDocumentIdUseCase.class),
                 mock(FindFilesAmazonS3ByBucketAwsIdUseCase.class),
                 mock(FindFilesAmazonS3ByParentIdUseCase.class),
-                mock(LinkFileToBucketUseCase.class));
+                mock(LinkFileToBucketUseCase.class),
+                mock(FindFileReferencesUseCase.class),
+                mock(FindS3ObjectsByBucketAwsIdUseCase.class));
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new AmazonS3ExceptionHandler(), new GlobalExceptionHandler())
                 .build();

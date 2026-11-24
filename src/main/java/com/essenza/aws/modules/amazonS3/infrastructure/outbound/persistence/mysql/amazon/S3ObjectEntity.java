@@ -17,7 +17,14 @@ import java.io.Serializable;
 @NoArgsConstructor
 @AllArgsConstructor
 @Table(name = "s3_objects",
-        uniqueConstraints = @UniqueConstraint(name = "uk_s3_objects_bucket_key", columnNames = {"bucket_aws_id", "object_key"}),
+        uniqueConstraints = {
+                @UniqueConstraint(name = "uk_s3_objects_bucket_key", columnNames = {"bucket_aws_id", "object_key"}),
+                // Un solo objeto ACTIVO por contenido y bucket, también bajo subidas concurrentes.
+                // active_hash es NULL en objetos liberados y en filas anteriores a esta versión; MySQL
+                // permite varios NULL en un índice único, así que Hibernate (ddl-auto=update) lo crea
+                // sin migración manual aunque existan duplicados históricos.
+                @UniqueConstraint(name = "uk_s3_objects_bucket_active_hash", columnNames = {"bucket_aws_id", "active_hash"})
+        },
         indexes = {
                 @Index(name = "idx_s3_objects_hash", columnList = "bucket_aws_id, content_hash"),
                 @Index(name = "idx_s3_objects_object_key", columnList = "object_key")
@@ -40,6 +47,13 @@ public class S3ObjectEntity extends AuditInfo implements Serializable {
     /** SHA-256 en hexadecimal del contenido del archivo. Base de la deduplicación. */
     @Column(name = "content_hash", nullable = false, length = 64)
     String contentHash;
+
+    /**
+     * Copia de {@code content_hash} mientras el objeto está activo; NULL cuando se libera.
+     * Solo existe para el índice único: las búsquedas usan {@code content_hash}.
+     */
+    @Column(name = "active_hash", length = 64)
+    String activeHash;
 
     @Column(name = "size_bytes")
     Long sizeBytes;

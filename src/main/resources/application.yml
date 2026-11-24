@@ -14,7 +14,7 @@ spring:
   jpa:
     hibernate:
       ddl-auto: ${JPA_DDL_AUTO:update}
-    show-sql: ${JPA_SHOW_SQL:true}
+    show-sql: ${JPA_SHOW_SQL:false}
     properties:
       hibernate:
         dialect: ${JPA_DATABASE_DIALECT:org.hibernate.dialect.MySQLDialect}
@@ -51,3 +51,35 @@ aws:
     max-retries: ${AWS_S3_MAX_RETRIES:3}
     # TTL maximo permitido para URLs prefirmadas de descarga
     presigned-url-max-ttl: ${AWS_S3_PRESIGNED_URL_MAX_TTL:1h}
+    # Llave KMS (ARN o alias) para SSE-KMS. Vacio = cifrado por defecto del bucket (SSE-S3).
+    kms-key-id: ${AWS_S3_KMS_KEY_ID:}
+    # Base de URLs permanentes de documentos publicos (p. ej. dominio de CloudFront). Vacio = URL regional de S3.
+    public-base-url: ${AWS_S3_PUBLIC_BASE_URL:}
+    # Solo desarrollo/pruebas (LocalStack, MinIO). Vacio en AWS.
+    endpoint-override: ${AWS_S3_ENDPOINT_OVERRIDE:}
+    # Carga directa a S3 (API v2): vigencia de la URL de subida.
+    direct-upload:
+      ttl: ${AWS_S3_DIRECT_UPLOAD_TTL:15m}
+    # Antivirus: off | guardduty (GuardDuty Malware Protection for S3 etiqueta cada objeto).
+    scan:
+      mode: ${AWS_S3_SCAN_MODE:off}
+    # Retiro gradual de la v1 (/files-amazon): cabeceras Deprecation/Sunset/Link. El uso por aplicativo
+    # se mide siempre (metrica s3.v1.requests y log [v1-uso]).
+    v1:
+      deprecated: ${AWS_S3_V1_DEPRECATED:false}
+      deprecated-since: ${AWS_S3_V1_DEPRECATED_SINCE:}
+      sunset: ${AWS_S3_V1_SUNSET:}
+      migration-guide-url: ${AWS_S3_V1_MIGRATION_GUIDE_URL:}
+    # Eventos DocumentAvailable/Rejected/Deleted/Purged. Vacio = no se publican.
+    events:
+      topic-arn: ${AWS_S3_EVENTS_TOPIC_ARN:}
+    # Purga fisica de documentos borrados y tareas de mantenimiento.
+    retention:
+      jobs-enabled: ${AWS_S3_JOBS_ENABLED:true}
+      purge-after-days: ${AWS_S3_PURGE_AFTER_DAYS:30}
+    # Autorizacion por aplicativo (bucket_aws.application_id vs claim del token).
+    # observe = solo registra en el log lo que rechazaria; enforce = rechaza (404/400); off = desactivada.
+    authorization:
+      mode: ${AWS_S3_AUTHZ_MODE:observe}
+      application-claim: ${AWS_S3_AUTHZ_APPLICATION_CLAIM:user_application_id}
+      service-tokens-bypass: ${AWS_S3_AUTHZ_SERVICE_TOKENS_BYPASS:true}

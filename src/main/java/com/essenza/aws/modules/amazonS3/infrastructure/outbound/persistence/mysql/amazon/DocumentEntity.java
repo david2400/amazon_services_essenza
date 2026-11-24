@@ -30,4 +30,19 @@ public class DocumentEntity extends AuditInfo {
   @Column(name = "is_document_validity")
   private Character isDocumentValidity;
 
+  /** Tipos MIME aceptados, separados por comas (admite "image/*"). NULL = cualquiera no prohibido. */
+  @Column(name = "allowed_mime_types", length = 500)
+  private String allowedMimeTypes;
+
+  /** Tamaño máximo del archivo en bytes. NULL = el límite general del multipart. */
+  @Column(name = "max_size_bytes")
+  private Long maxSizeBytes;
+
+  /**
+   * PRIVATE (por defecto, NULL) o PUBLIC. Los documentos v2 de un tipo PUBLIC se guardan bajo el prefijo
+   * público y tienen una URL permanente (imágenes de correo).
+   */
+  @Column(name = "visibility", length = 10)
+  private String visibility;
+
 }

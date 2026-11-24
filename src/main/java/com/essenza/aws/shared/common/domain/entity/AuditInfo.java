@@ -1,5 +1,7 @@
 package com.essenza.aws.shared.common.domain.entity;
 
+import com.essenza.aws.shared.common.audit.AuditUserResolver;
+
 import jakarta.persistence.Column;
 import jakarta.persistence.MappedSuperclass;
 import jakarta.persistence.PrePersist;
@@ -52,13 +54,11 @@ public class AuditInfo {
 
     @PrePersist
     public void prePersist() {
-//        InformacionUsuarioDto helpersUsuarios = HelpersUsuarios.getInstance();
-        this.usrCrea = 1;
+        this.usrCrea = AuditUserResolver.currentUserId();
     }
 
     @PreUpdate
     public void prePersistUpdate() {
-//        InformacionUsuarioDto helpersUsuarios = HelpersUsuarios.getInstance();
-        this.usrMod = 1;
+        this.usrMod = AuditUserResolver.currentUserId();
     }
 }

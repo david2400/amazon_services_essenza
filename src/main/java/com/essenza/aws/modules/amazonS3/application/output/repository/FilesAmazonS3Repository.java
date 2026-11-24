@@ -25,6 +25,9 @@ public interface FilesAmazonS3Repository {
     /** Referencias activas que apuntan a un objeto físico (para ref-count al borrar). */
     long countByS3ObjectId(Long s3ObjectId);
 
+    /** Todas las referencias de un objeto físico (trazabilidad del documento). */
+    List<FilesAmazonS3Dto> findByS3ObjectId(Long s3ObjectId);
+
     Page<FilesAmazonS3Dto> findAll(Pageable pageable);
 
     Page<FilesAmazonS3Dto> findByDocumentId(Integer documentId, Pageable pageable);
