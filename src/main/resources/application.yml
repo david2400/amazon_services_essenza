@@ -112,3 +112,22 @@ management:
     health:
       probes:
         enabled: true
+
+# Validacion de tokens de access_control (essenza-security). Mismos valores que application.properties
+# (que no se sube a git): aqui quedan para CI y despliegues. Secretos solo por variables de entorno.
+essenza:
+  security:
+    issuer: ${ACCESS_CONTROL_OAUTH2_ISSUER:http://localhost:8000}
+    jwks-uri: ${ACCESS_CONTROL_JWKS_URI:}
+    # Codigo de este servicio en access_control > Applications (minusculas, sin tildes, con guiones).
+    audiences: ${AWS_SERVICES_OAUTH2_AUDIENCES:amazon-services-essenza}
+    accept-legacy: ${AWS_SERVICES_ACCEPT_LEGACY_TOKENS:true}
+    legacy-secret: ${JWT_SECRET:}
+    legacy-issuer: access-control-service
+    # false = modo observacion (no bloquea, solo registra rutas sin token).
+    enforce-authentication: ${AWS_SERVICES_ENFORCE_AUTH:false}
+    rutas-publicas: ${AWS_SERVICES_RUTAS_PUBLICAS:}
+    rutas-publicas-get: ${AWS_SERVICES_RUTAS_PUBLICAS_GET:}
+
+cors:
+  allowed-origins: ${CORS_ALLOWED_ORIGINS:*}
