@@ -43,9 +43,14 @@ public class SpringSecurityConfig {
 
     private static final Logger log = LoggerFactory.getLogger(SpringSecurityConfig.class);
 
-    /** Documentacion y errores: siempre publicos. */
+    /**
+     * Documentacion, errores y salud: siempre publicos. /actuator/health solo responde UP/DOWN (sin
+     * detalles) y el balanceador lo consulta sin token; el resto de actuator (metrics) pide token.
+     */
     private static final List<String> SIEMPRE_PUBLICAS = List.of(
             "/error",
+            "/actuator/health",
+            "/actuator/health/**",
             "/v3/api-docs",
             "/v3/api-docs/**",
             "/swagger-ui.html",
@@ -102,6 +107,8 @@ public class SpringSecurityConfig {
         config.setAllowedOrigins(allowedOrigins);
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH"));
         config.setAllowedHeaders(List.of("*"));
+        // El navegador solo deja leer las cabeceras expuestas: X-Request-Id sirve para reportar errores.
+        config.setExposedHeaders(List.of("X-Request-Id", "Retry-After", "Deprecation", "Sunset", "Link"));
         config.setAllowCredentials(false);
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", config);

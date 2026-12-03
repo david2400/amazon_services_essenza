@@ -26,9 +26,9 @@ public interface JpaDocumentEventOutboxRepository extends JpaRepository<Document
                or (e.status = 'SENDING' and e.claimedAt < :staleBefore)
             order by e.id
             """)
-    long deleteByStatusAndSentAtBefore(String status, Instant before);
-
     List<DocumentEventOutboxEntity> findDue(@Param("now") Instant now,
                                            @Param("staleBefore") Instant staleBefore,
                                            Pageable pageable);
+
+    long deleteByStatusAndSentAtBefore(String status, Instant before);
 }

@@ -1,5 +1,9 @@
 package com.essenza.aws.modules.amazonS3.application.services;
 
+import com.essenza.aws.modules.amazonS3.domain.model.UploadedPart;
+import com.essenza.aws.modules.amazonS3.domain.model.PresignedPart;
+import com.essenza.aws.modules.amazonS3.domain.dto.managed_document.MultipartTicketDto;
+import com.essenza.aws.modules.amazonS3.application.output.transaction.TransactionRunner;
 import com.essenza.aws.modules.amazonS3.application.input.files_amazon.DeleteFilesAmazonS3UseCase;
 import com.essenza.aws.modules.amazonS3.application.input.managed_document.CompleteDirectUploadUseCase;
 import com.essenza.aws.modules.amazonS3.application.input.managed_document.InitiateDirectUploadUseCase;
@@ -42,7 +46,9 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.Comparator;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -63,6 +69,9 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class DirectUploadServiceImpl implements InitiateDirectUploadUseCase, CompleteDirectUploadUseCase {
 
+    /** Límite de S3: máximo 10.000 partes por carga. */
+    static final int MAX_PARTS = 10_000;
+
     private final UploadSessionRepository sessions;
     private final ManagedDocumentRepository documents;
     private final DocumentAuditLog auditLog;
@@ -79,6 +88,7 @@ public class DirectUploadServiceImpl implements InitiateDirectUploadUseCase, Com
     private final PublicDocuments publicDocuments;
     private final MeterRegistry meterRegistry;
     private final Clock clock;
+    private final TransactionRunner transactions;
 
     @Override
     public UploadTicketDto initiate(InitiateUploadDto input) {
@@ -108,7 +118,7 @@ public class DirectUploadServiceImpl implements InitiateDirectUploadUseCase, Com
     }
 
     @Override
-    public ManagedDocumentDto complete(String uploadId) {
+    public ManagedDocumentDto complete(String uploadId, List<UploadedPart> parts) {
         UploadSession session = sessions.findById(uploadId)
                 .orElseThrow(() -> new NotFoundException("Carga " + uploadId + " no existe"));
         BucketAwsDto bucket = loadBucket(session.bucketAwsId());
@@ -124,9 +134,14 @@ public class DirectUploadServiceImpl implements InitiateDirectUploadUseCase, Com
         }
         if (Instant.now(clock).isAfter(session.expiresAt())) {
             if (sessions.transition(uploadId, UploadSession.PENDING, UploadSession.EXPIRED, null)) {
-                deleteQuietly(bucket.getBucketName(), session.objectKey());
+                discard(bucket, session);
             }
             throw new IllegalArgumentException("La carga " + uploadId + " venció; inicie una nueva");
+        }
+        if (session.multipart()) {
+            // Antes de reclamar la sesión: si el cliente mandó mal las partes recibe 400 y puede corregirlas
+            // sin perder lo subido (en archivos grandes, empezar de cero es caro).
+            joinPartsIfNeeded(session, bucket, parts);
         }
         if (!sessions.transition(uploadId, UploadSession.PENDING, UploadSession.PROCESSING, null)) {
             throw new DocumentNotReadyException("La carga " + uploadId + " se está procesando en otra petición");
@@ -144,7 +159,7 @@ public class DirectUploadServiceImpl implements InitiateDirectUploadUseCase, Com
         } catch (IllegalArgumentException e) {
             // Contenido inválido: se rechaza la carga y se borra lo subido.
             sessions.transition(uploadId, UploadSession.PROCESSING, UploadSession.REJECTED, null);
-            deleteQuietly(bucket.getBucketName(), session.objectKey());
+            discard(bucket, session);
             meterRegistry.counter("documents.direct_upload.completed", "result", "rejected").increment();
             throw e;
         } catch (RuntimeException e) {
@@ -161,9 +176,12 @@ public class DirectUploadServiceImpl implements InitiateDirectUploadUseCase, Com
                                         String businessEntity, String businessId, Map<String, String> metadata,
                                         InitiateUploadDto input) {
         AwsProperties.S3.DirectUpload config = awsProperties.getS3().getDirectUpload();
-        if (input.getSizeBytes() == null || input.getSizeBytes() <= 0 || input.getSizeBytes() > config.getMaxSizeBytes()) {
-            throw new IllegalArgumentException("sizeBytes debe estar entre 1 y " + config.getMaxSizeBytes());
+        long maxSize = Math.max(config.getMaxSizeBytes(), config.getMultipartMaxSizeBytes());
+        if (input.getSizeBytes() == null || input.getSizeBytes() <= 0 || input.getSizeBytes() > maxSize) {
+            throw new IllegalArgumentException("sizeBytes debe estar entre 1 y " + maxSize);
         }
+        boolean multipart = input.getSizeBytes() >= config.getMultipartThresholdBytes()
+                || input.getSizeBytes() > config.getMaxSizeBytes();
         String sha256 = requireSha256(input.getSha256());
         String contentType = input.getContentType().split(";")[0].trim().toLowerCase(Locale.ROOT);
         // Primer filtro con lo declarado; al completar se repite con el tipo real.
@@ -175,6 +193,10 @@ public class DirectUploadServiceImpl implements InitiateDirectUploadUseCase, Com
                 : DocumentKeys.folder(bucket.getBucketFolder(), documentTypeId, clock);
         S3FolderValidator.validate(folder);
         String key = DocumentKeys.objectKey(folder, originalName);
+        if (multipart) {
+            return openMultipartSession(bucket, documentId, documentTypeId, businessEntity, businessId, metadata,
+                    key, originalName, contentType, input.getSizeBytes(), sha256, config);
+        }
         Instant expiresAt = Instant.now(clock).plus(config.getTtl());
 
         UploadSession session = sessions.create(new UploadSession(null, bucket.getId(), documentId, documentTypeId,
@@ -187,6 +209,60 @@ public class DirectUploadServiceImpl implements InitiateDirectUploadUseCase, Com
         return new UploadTicketDto(session.id(), "PUT", presigned.url(), presigned.headers(), presigned.expiresAt());
     }
 
+    private UploadTicketDto openMultipartSession(BucketAwsDto bucket, String documentId, Integer documentTypeId,
+                                                 String businessEntity, String businessId, Map<String, String> metadata,
+                                                 String key, String originalName, String contentType, long sizeBytes,
+                                                 String sha256, AwsProperties.S3.DirectUpload config) {
+        long partSize = partSize(sizeBytes, config.getPartSizeBytes());
+        int partCount = (int) ((sizeBytes + partSize - 1) / partSize);
+        Instant expiresAt = Instant.now(clock).plus(config.getMultipartTtl());
+        String s3UploadId = storage.createMultipartUpload(bucket.getBucketName(), key, contentType);
+        UploadSession session;
+        List<PresignedPart> parts;
+        try {
+            session = sessions.create(new UploadSession(null, bucket.getId(), documentId, documentTypeId,
+                    businessEntity, businessId, metadata, key, originalName, contentType, sizeBytes, sha256,
+                    UploadSession.PENDING, expiresAt, null, s3UploadId, partSize));
+            parts = storage.presignUploadParts(bucket.getBucketName(), key, s3UploadId, partCount, config.getMultipartTtl());
+        } catch (RuntimeException e) {
+            abortQuietly(bucket.getBucketName(), key, s3UploadId);
+            throw e;
+        }
+        meterRegistry.counter("documents.direct_upload.initiated", "mode", "multipart").increment();
+        log.info("Carga por partes {} iniciada para bucket_aws_id {} ({} bytes, {} partes de {} bytes)",
+                session.id(), bucket.getId(), sizeBytes, partCount, partSize);
+        return new UploadTicketDto(session.id(), "PUT", null, Map.of(), expiresAt,
+                new MultipartTicketDto(partSize, partCount, parts));
+    }
+
+    /** Tamaño de parte: el configurado, o el necesario para no pasar de 10.000 partes (límite de S3). */
+    static long partSize(long sizeBytes, long configured) {
+        long minimum = (sizeBytes + MAX_PARTS - 1) / MAX_PARTS;
+        long size = Math.max(configured, minimum);
+        long mb = 1024L * 1024;
+        return ((size + mb - 1) / mb) * mb; // redondeado a MB
+    }
+
+    /** Une las partes en S3 si aún no se hizo (un "complete" repetido ya encuentra el objeto). */
+    private void joinPartsIfNeeded(UploadSession session, BucketAwsDto bucket, List<UploadedPart> parts) {
+        if (storage.head(bucket.getBucketName(), session.objectKey()).isPresent()) {
+            return;
+        }
+        int expected = (int) ((session.sizeBytes() + session.partSizeBytes() - 1) / session.partSizeBytes());
+        if (parts == null || parts.size() != expected) {
+            throw new IllegalArgumentException("Envíe las " + expected + " partes (partNumber y eTag) de la carga "
+                    + session.id() + "; llegaron " + (parts == null ? 0 : parts.size()));
+        }
+        List<UploadedPart> sorted = parts.stream().sorted(Comparator.comparingInt(UploadedPart::partNumber)).toList();
+        for (int i = 0; i < sorted.size(); i++) {
+            UploadedPart part = sorted.get(i);
+            if (part.partNumber() != i + 1 || part.eTag() == null || part.eTag().isBlank()) {
+                throw new IllegalArgumentException("Las partes deben ser 1.." + expected + ", cada una con su eTag");
+            }
+        }
+        storage.completeMultipartUpload(bucket.getBucketName(), session.objectKey(), session.multipartUploadId(), sorted);
+    }
+
     private ManagedDocumentDto verifyAndRegister(UploadSession session, BucketAwsDto bucket) {
         StoredObjectInfo info = storage.head(bucket.getBucketName(), session.objectKey())
                 .orElseThrow(() -> new NotYetUploadedException("El archivo de la carga " + session.id() + " aún no está en S3"));
@@ -194,9 +270,17 @@ public class DirectUploadServiceImpl implements InitiateDirectUploadUseCase, Com
             throw new IllegalArgumentException("El tamaño subido (" + info.contentLength()
                     + ") no coincide con el declarado (" + session.sizeBytes() + ")");
         }
-        String expectedChecksum = Base64.getEncoder().encodeToString(HexFormat.of().parseHex(session.sha256()));
-        if (info.checksumSha256() != null && !info.checksumSha256().equals(expectedChecksum)) {
-            throw new IllegalArgumentException("El SHA-256 del archivo subido no coincide con el declarado");
+        if (session.multipart()) {
+            // En una carga por partes S3 no tiene el SHA-256 del archivo completo: se calcula leyéndolo.
+            // Sin esto, un SHA-256 declarado falso podría enlazar (por deduplicación) el contenido de otro.
+            if (!session.sha256().equalsIgnoreCase(storage.sha256Hex(bucket.getBucketName(), session.objectKey()))) {
+                throw new IllegalArgumentException("El SHA-256 del archivo subido no coincide con el declarado");
+            }
+        } else {
+            String expectedChecksum = Base64.getEncoder().encodeToString(HexFormat.of().parseHex(session.sha256()));
+            if (info.checksumSha256() != null && !info.checksumSha256().equals(expectedChecksum)) {
+                throw new IllegalArgumentException("El SHA-256 del archivo subido no coincide con el declarado");
+            }
         }
 
         byte[] prefix = storage.readPrefix(bucket.getBucketName(), session.objectKey(),
@@ -219,23 +303,26 @@ public class DirectUploadServiceImpl implements InitiateDirectUploadUseCase, Com
         NewDocumentVersion version = new NewDocumentVersion(reference.getId(), session.originalName(), contentType,
                 session.sizeBytes(), session.sha256(), initialVersionStatus(), publicUrl);
         try {
-            ManagedDocumentDto result;
+            Instant expiresAt = session.documentId() != null ? null : Optional.ofNullable(session.documentTypeId())
+                    .flatMap(documentTypes::findById)
+                    .map(DocumentDto::getValidityDays)
+                    .filter(days -> days > 0)
+                    .map(days -> Instant.now(clock).plus(Duration.ofDays(days)))
+                    .orElse(null);
+            ManagedDocumentDto result = transactions.inTransaction(() -> {
+                ManagedDocumentDto saved = session.documentId() == null
+                        ? documents.createWithFirstVersion(new NewDocument(bucket.getId(), session.documentTypeId(),
+                                session.businessEntity(), session.businessId(), session.metadata(), expiresAt), version)
+                        : documents.addVersion(session.documentId(), version);
+                if (version.status() == VersionStatus.AVAILABLE) {
+                    events.available(saved, saved.getCurrentVersion());
+                }
+                return saved;
+            });
             if (session.documentId() == null) {
-                Instant expiresAt = Optional.ofNullable(session.documentTypeId())
-                        .flatMap(documentTypes::findById)
-                        .map(DocumentDto::getValidityDays)
-                        .filter(days -> days > 0)
-                        .map(days -> Instant.now(clock).plus(Duration.ofDays(days)))
-                        .orElse(null);
-                result = documents.createWithFirstVersion(new NewDocument(bucket.getId(), session.documentTypeId(),
-                        session.businessEntity(), session.businessId(), session.metadata(), expiresAt), version);
                 auditLog.record(result.getId(), 1, "CREATED");
             } else {
-                result = documents.addVersion(session.documentId(), version);
                 auditLog.record(result.getId(), result.getCurrentVersion(), "VERSION_ADDED");
-            }
-            if (version.status() == VersionStatus.AVAILABLE) {
-                events.available(result, result.getCurrentVersion());
             }
             return result;
         } catch (RuntimeException e) {
@@ -322,6 +409,23 @@ public class DirectUploadServiceImpl implements InitiateDirectUploadUseCase, Com
     private BucketAwsDto loadBucket(Long bucketAwsId) {
         return bucketCatalog.findById(bucketAwsId)
                 .orElseThrow(() -> new NotFoundException("Bucket no encontrado con id " + bucketAwsId));
+    }
+
+    /** Descarta lo subido: el objeto y, si es una carga por partes, las partes sueltas. */
+    private void discard(BucketAwsDto bucket, UploadSession session) {
+        if (session.multipart()) {
+            abortQuietly(bucket.getBucketName(), session.objectKey(), session.multipartUploadId());
+        }
+        deleteQuietly(bucket.getBucketName(), session.objectKey());
+    }
+
+    private void abortQuietly(String bucket, String key, String s3UploadId) {
+        try {
+            storage.abortMultipartUpload(bucket, key, s3UploadId);
+        } catch (RuntimeException e) {
+            // El lifecycle AbortIncompleteMultipartUpload del bucket las limpia de todos modos.
+            log.warn("No se pudo abortar la carga por partes de s3://{}/{}: {}", bucket, key, e.getMessage());
+        }
     }
 
     private void deleteQuietly(String bucket, String key) {

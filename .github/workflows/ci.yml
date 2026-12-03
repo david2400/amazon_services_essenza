@@ -1,0 +1,80 @@
+# Integración continua: compila y corre todas las pruebas en cada push y pull request.
+#
+# Requisito (una sola vez): essenza-security se descarga de GitHub Packages. Los paquetes Maven heredan
+# los permisos de SU repositorio, así que el GITHUB_TOKEN de este no puede leerlo. Crear en este repositorio
+# (Settings → Secrets and variables → Actions) el secret ESSENZA_PACKAGES_TOKEN con un personal access
+# token (classic) que tenga solo el permiso read:packages.
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  servicio:
+    name: Servicio (compilar y probar)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    services:
+      # Para AwsApplicationTests (arranca la aplicación completa contra MySQL).
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root
+          MYSQL_DATABASE: amazon
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -pci-root"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+
+    env:
+      DB_HOST: 127.0.0.1
+      DB_PORT: "3306"
+      DB_NAME: amazon
+      DB_USERNAME: root
+      DB_PASSWORD: ci-root
+      AWS_REGION: us-east-1
+      # Credenciales falsas: ninguna prueba llama a AWS real (las de integración usan LocalStack).
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      # Las tareas programadas no deben correr durante las pruebas.
+      AWS_S3_JOBS_ENABLED: "false"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          # settings.xml con credenciales para el repositorio github-essenza-security del pom.
+          server-id: github-essenza-security
+          server-username: GITHUB_ACTOR
+          server-password: ESSENZA_PACKAGES_TOKEN
+
+      - name: Compilar y probar (incluye integración con Testcontainers)
+        run: |
+          chmod +x mvnw
+          ./mvnw -B -ntp verify
+        env:
+          ESSENZA_PACKAGES_TOKEN: ${{ secrets.ESSENZA_PACKAGES_TOKEN }}
+
+      - name: Publicar reportes de pruebas si fallan
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reportes-surefire
+          path: target/surefire-reports/
+          retention-days: 7
+

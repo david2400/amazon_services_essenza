@@ -1,6 +1,8 @@
 package com.essenza.aws.modules.amazonS3.application.output.storage;
 
+import com.essenza.aws.modules.amazonS3.domain.model.PresignedPart;
 import com.essenza.aws.modules.amazonS3.domain.model.PresignedUpload;
+import com.essenza.aws.modules.amazonS3.domain.model.UploadedPart;
 import com.essenza.aws.modules.amazonS3.domain.model.S3ObjectStream;
 import com.essenza.aws.modules.amazonS3.domain.model.StoredObjectInfo;
 import com.essenza.aws.modules.amazonS3.domain.model.StoredObjectSummary;
@@ -33,6 +35,25 @@ public interface S3StorageGateway {
      */
     PresignedUpload presignPut(String bucket, String key, String contentType, long contentLength,
                                String sha256Hex, Duration ttl);
+
+    /**
+     * Inicia una carga por partes con el tipo, Cache-Control y cifrado SSE-KMS que correspondan.
+     *
+     * @return el UploadId de S3
+     */
+    String createMultipartUpload(String bucket, String key, String contentType);
+
+    /** URLs para subir las partes 1..{@code partCount} con PUT (sin cabeceras firmadas extra). */
+    List<PresignedPart> presignUploadParts(String bucket, String key, String uploadId, int partCount, Duration ttl);
+
+    /** Une las partes en el objeto final. Las partes deben ir en orden ascendente. */
+    void completeMultipartUpload(String bucket, String key, String uploadId, List<UploadedPart> parts);
+
+    /** Descarta una carga por partes y sus partes ya subidas (no falla si ya no existe). */
+    void abortMultipartUpload(String bucket, String key, String uploadId);
+
+    /** SHA-256 (hex) del objeto, leyéndolo entero en streaming. Para cargas por partes. */
+    String sha256Hex(String bucket, String key);
 
     /** Metadatos del objeto (HeadObject). Vacío si no existe. */
     Optional<StoredObjectInfo> head(String bucket, String key);

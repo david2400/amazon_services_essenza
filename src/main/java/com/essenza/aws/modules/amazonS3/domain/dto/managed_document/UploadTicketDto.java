@@ -12,5 +12,11 @@ public record UploadTicketDto(String uploadId,
                               String method,
                               String url,
                               Map<String, List<String>> headers,
-                              Instant expiresAt) {
+                              Instant expiresAt,
+                              MultipartTicketDto multipart) {
+
+    /** Carga con un solo PUT ({@code multipart} vacío). */
+    public UploadTicketDto(String uploadId, String method, String url, Map<String, List<String>> headers, Instant expiresAt) {
+        this(uploadId, method, url, headers, expiresAt, null);
+    }
 }

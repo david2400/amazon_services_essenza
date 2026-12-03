@@ -23,11 +23,6 @@ public class DocumentBucketAwsEntity extends AuditInfo {
     @Column(name = "bucket_aws_id", nullable = false)
     private Long bucketAwsId;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "document_id", referencedColumnName = "id_document", insertable = false, updatable = false)
-    private DocumentEntity document;
-
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "bucket_aws_id", referencedColumnName = "id", insertable = false, updatable = false)
-    private BucketAwsEntity bucket;
+    // Sin @ManyToOne a DocumentEntity/BucketAwsEntity: Hibernate 6.6+ no permite asociaciones LAZY hacia
+    // entidades con @SoftDelete, y no se usaban (todo trabaja con los ids).
 }

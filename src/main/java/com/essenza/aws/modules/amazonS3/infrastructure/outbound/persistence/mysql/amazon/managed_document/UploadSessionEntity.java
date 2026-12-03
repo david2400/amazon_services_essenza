@@ -77,6 +77,13 @@ public class UploadSessionEntity extends AuditInfo {
     @Column(name = "expires_at", nullable = false)
     private Instant expiresAt;
 
+    /** UploadId de S3 si es una carga por partes (archivos grandes); NULL = un solo PUT. */
+    @Column(name = "multipart_upload_id", length = 1024)
+    private String multipartUploadId;
+
+    @Column(name = "part_size_bytes")
+    private Long partSizeBytes;
+
     /** Documento resultante (al completar). */
     @Column(name = "result_document_public_id", length = 36)
     private String resultDocumentPublicId;

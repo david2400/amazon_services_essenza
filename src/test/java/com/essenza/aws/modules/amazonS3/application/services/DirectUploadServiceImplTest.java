@@ -1,5 +1,7 @@
 package com.essenza.aws.modules.amazonS3.application.services;
 
+import com.essenza.aws.modules.amazonS3.domain.model.UploadedPart;
+import com.essenza.aws.modules.amazonS3.domain.model.PresignedPart;
 import com.essenza.aws.modules.amazonS3.application.input.files_amazon.DeleteFilesAmazonS3UseCase;
 import com.essenza.aws.modules.amazonS3.application.output.repository.BucketAwsRepository;
 import com.essenza.aws.modules.amazonS3.application.output.repository.DocumentAuditLog;
@@ -91,7 +93,8 @@ class DirectUploadServiceImplTest {
         FileAccessPolicy policy = new FileAccessPolicy(Optional::empty, properties, meters);
         service = new DirectUploadServiceImpl(sessions, documents, auditLog, mock(DocumentEvents.class), bucketCatalog, documentTypes, s3Objects,
                 objectRegistry, storage, validator, policy, deleteFile, properties,
-                new PublicDocuments(properties, Clock.fixed(NOW, ZoneOffset.UTC)), meters, Clock.fixed(NOW, ZoneOffset.UTC));
+                new PublicDocuments(properties, Clock.fixed(NOW, ZoneOffset.UTC)), meters, Clock.fixed(NOW, ZoneOffset.UTC),
+                com.essenza.aws.modules.amazonS3.application.output.transaction.TransactionRunner.direct());
 
         when(bucketCatalog.findById(BUCKET_ID)).thenReturn(Optional.of(
                 BucketAwsDto.builder().id(BUCKET_ID).bucketName(BUCKET).bucketFolder("subsidio").build()));
@@ -227,6 +230,89 @@ class DirectUploadServiceImplTest {
         verify(storage).delete(BUCKET, KEY);
     }
 
+    // ------------------------------------------------------- carga por partes
+
+    private static final long MB = 1024L * 1024;
+
+    @Test
+    void archivoGrandeUsaCargaPorPartesConUnaUrlPorParte() {
+        when(sessions.create(any())).thenAnswer(inv -> withId(inv.getArgument(0)));
+        when(storage.createMultipartUpload(eq(BUCKET), anyString(), eq("application/pdf"))).thenReturn("s3-up-1");
+        when(storage.presignUploadParts(eq(BUCKET), anyString(), eq("s3-up-1"), eq(4), any())).thenReturn(List.of(
+                new PresignedPart(1, "u1"), new PresignedPart(2, "u2"), new PresignedPart(3, "u3"), new PresignedPart(4, "u4")));
+
+        UploadTicketDto ticket = service.initiate(request().sizeBytes(200 * MB).build());
+
+        assertThat(ticket.url()).isNull();
+        assertThat(ticket.multipart().partSizeBytes()).isEqualTo(64 * MB);
+        assertThat(ticket.multipart().partCount()).isEqualTo(4);
+        assertThat(ticket.multipart().parts()).hasSize(4);
+        ArgumentCaptor<UploadSession> saved = ArgumentCaptor.forClass(UploadSession.class);
+        verify(sessions).create(saved.capture());
+        assertThat(saved.getValue().multipartUploadId()).isEqualTo("s3-up-1");
+        assertThat(saved.getValue().expiresAt()).isEqualTo(NOW.plus(Duration.ofHours(6)));
+        verify(storage, never()).presignPut(any(), any(), any(), anyLong(), any(), any());
+    }
+
+    @Test
+    void elTamanoDeParteCreceParaNoPasarDeDiezMilPartes() {
+        assertThat(DirectUploadServiceImpl.partSize(200 * MB, 64 * MB)).isEqualTo(64 * MB);
+        long oneTb = 1024L * 1024 * MB;
+        long part = DirectUploadServiceImpl.partSize(oneTb, 64 * MB);
+        assertThat((oneTb + part - 1) / part).isLessThanOrEqualTo(10_000);
+        assertThat(part % MB).isZero();
+    }
+
+    @Test
+    void completarCargaPorPartesUneLasPartesYVerificaElShaLeyendoElArchivo() {
+        when(sessions.findById(UPLOAD_ID)).thenReturn(Optional.of(multipartSession()));
+        when(storage.head(BUCKET, KEY)).thenReturn(Optional.empty(),
+                Optional.of(new StoredObjectInfo(12L * MB, null, "\"e-3\"", "application/pdf")));
+        when(storage.sha256Hex(BUCKET, KEY)).thenReturn(SHA);
+        when(objectRegistry.registerNewObject(any(), any())).thenReturn(FilesAmazonS3Dto.builder().id(500L).build());
+        when(documents.createWithFirstVersion(any(), any())).thenReturn(
+                ManagedDocumentDto.builder().id(DOC_ID).status(DocumentStatus.AVAILABLE).currentVersion(1).build());
+
+        ManagedDocumentDto result = service.complete(UPLOAD_ID, List.of(
+                new UploadedPart(3, "\"c\""), new UploadedPart(1, "\"a\""), new UploadedPart(2, "\"b\"")));
+
+        assertThat(result.getId()).isEqualTo(DOC_ID);
+        verify(storage).completeMultipartUpload(BUCKET, KEY, "s3-up-1", List.of(
+                new UploadedPart(1, "\"a\""), new UploadedPart(2, "\"b\""), new UploadedPart(3, "\"c\"")));
+        verify(sessions).transition(UPLOAD_ID, UploadSession.PROCESSING, UploadSession.COMPLETED, DOC_ID);
+    }
+
+    @Test
+    void partesIncompletasResponden400SinPerderLaCarga() {
+        when(sessions.findById(UPLOAD_ID)).thenReturn(Optional.of(multipartSession()));
+        when(storage.head(BUCKET, KEY)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.complete(UPLOAD_ID, List.of(new UploadedPart(1, "\"a\""))))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("3 partes");
+
+        // La sesión sigue PENDING y las partes siguen en S3: el cliente puede corregir y reintentar.
+        verify(sessions, never()).transition(anyString(), anyString(), anyString(), any());
+        verify(storage, never()).abortMultipartUpload(any(), any(), any());
+        verify(storage, never()).completeMultipartUpload(any(), any(), any(), any());
+    }
+
+    @Test
+    void shaDeclaradoFalsoEnCargaPorPartesRechazaYDescartaTodo() {
+        when(sessions.findById(UPLOAD_ID)).thenReturn(Optional.of(multipartSession()));
+        when(storage.head(BUCKET, KEY)).thenReturn(Optional.of(new StoredObjectInfo(12L * MB, null, "\"e-3\"", "application/pdf")));
+        when(storage.sha256Hex(BUCKET, KEY)).thenReturn("b".repeat(64));
+
+        assertThatThrownBy(() -> service.complete(UPLOAD_ID, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("SHA-256");
+
+        verify(sessions).transition(UPLOAD_ID, UploadSession.PROCESSING, UploadSession.REJECTED, null);
+        verify(storage).abortMultipartUpload(BUCKET, KEY, "s3-up-1");
+        verify(storage).delete(BUCKET, KEY);
+        verifyNoInteractions(objectRegistry, documents);
+    }
+
     // ---------------------------------------------------------------- helpers
 
     private static InitiateUploadDto.InitiateUploadDtoBuilder request() {
@@ -237,7 +323,12 @@ class DirectUploadServiceImplTest {
     private static UploadSession withId(UploadSession s) {
         return new UploadSession(UPLOAD_ID, s.bucketAwsId(), s.documentId(), s.documentTypeId(), s.businessEntity(),
                 s.businessId(), s.metadata(), s.objectKey(), s.originalName(), s.declaredContentType(), s.sizeBytes(),
-                s.sha256(), s.status(), s.expiresAt(), null);
+                s.sha256(), s.status(), s.expiresAt(), null, s.multipartUploadId(), s.partSizeBytes());
+    }
+
+    private static UploadSession multipartSession() {
+        return new UploadSession(UPLOAD_ID, BUCKET_ID, null, null, null, null, Map.of(), KEY, "video.pdf",
+                "application/pdf", 12L * MB, SHA, UploadSession.PENDING, NOW.plusSeconds(600), null, "s3-up-1", 5L * MB);
     }
 
     private static UploadSession session(String status, String resultDocumentId) {

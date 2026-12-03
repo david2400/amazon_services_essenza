@@ -5,7 +5,7 @@ Script de apoyo: `docs/aws/configurar-s3.sh` (lo ejecuta una persona con su perf
 
 ## Etapa 0. Antes de empezar
 
-- [ ] `./mvnw test` en verde y commit hecho.
+- [ ] `./mvnw test` en verde y commit hecho (o el workflow **CI** de GitHub en verde).
 - [ ] Respaldo de la base: `mysqldump -h <host> -u <usuario> -p amazon > amazon-$(date +%F).sql`.
 - [ ] Datos a mano: nombre del bucket, región, rol IAM del servicio, orígenes web (si suben desde el navegador).
 
@@ -67,7 +67,9 @@ AWS_S3_JOBS_ENABLED=true
 - `GET /actuator/health` → `UP`.
 - Swagger (`/swagger-ui/index.html`) muestra *Documentos v2* y *Documentos v2 - Carga directa*.
 - En MySQL existen las tablas nuevas: `managed_documents`, `document_versions`, `document_audit`,
-  `upload_sessions`, `document_event_outbox`, y la columna `s3_objects.active_hash`.
+  `upload_sessions`, `document_event_outbox`, `shedlock`, y la columna `s3_objects.active_hash`.
+- Varias réplicas: es seguro. Cada tarea programada toma una fila de `shedlock` y la ejecuta una sola réplica
+  (`select * from shedlock;` muestra quién la tuvo por última vez en `locked_by`).
 - Una subida v1 de `notificacion` sigue funcionando igual (contrato sin cambios).
 
 **Revertir:** desplegar la versión anterior. Las tablas y columnas nuevas no molestan a la versión vieja.
@@ -86,7 +88,8 @@ Métrica: `s3.authorization.denied{mode=observe}` debe tender a 0 antes de pasar
 ## Etapa 4. Activar la autenticación
 
 `AWS_SERVICES_ENFORCE_AUTH=true` y redesplegar.
-**Verificar:** una llamada sin token responde 401; los consumidores conocidos siguen funcionando.
+**Verificar:** una llamada sin token responde 401; los consumidores conocidos siguen funcionando;
+`/actuator/health` sigue respondiendo `UP` sin token (el balanceador depende de eso).
 **Revertir:** volver a `false`.
 
 ## Etapa 5. Activar la autorización por aplicativo
@@ -146,7 +149,21 @@ curl -s "$API/v2/documents/reconciliation?bucketAwsId=$BUCKET_AWS_ID" -H "Author
 ## Etapa 8. Adopción
 
 1. Entregar `docs/API_V2_GUIA.md` a cada equipo consumidor y acordar su fecha de migración.
-2. Cuando `http.server.requests{uri=/api/aws/files-amazon/...}` (Actuator) llegue a 0 durante un mes, planear el retiro de la v1.
+2. Seguir la métrica `s3.v1.requests{caller,operation}` (y el log `[v1-uso]`): dice qué aplicativo usa qué ruta v1.
+
+## Etapa 9. Retiro de la v1 (reversible en cada paso)
+
+| Paso | Variables | Efecto | Pasar al siguiente cuando… |
+| --- | --- | --- | --- |
+| 1. Anunciar | `AWS_S3_V1_DEPRECATED=true`, `AWS_S3_V1_SUNSET=aaaa-mm-dd`, `AWS_S3_V1_MIGRATION_GUIDE_URL=…` | Cabeceras `Deprecation`/`Sunset`/`Link`; nada cambia | Todos los equipos tienen fecha de migración |
+| 2. Solo lectura | `AWS_S3_V1_MODE=read_only` (+ `AWS_S3_V1_EXEMPT_CALLERS=app1,app2` si alguno necesita más tiempo) | 410 a subir/cambiar/borrar; consultas y descargas siguen | `s3.v1.requests` con método distinto de GET en 0 y `s3.v1.blocked` sin aumentos durante 2 semanas |
+| 3. Desactivar | `AWS_S3_V1_MODE=disabled` | 410 a toda la v1 | `s3.v1.blocked` en 0 durante 1 mes |
+| 4. Borrar el código | — | Quitar `FilesAmazonS3Controller` y los servicios v1 sin uso desde la v2 | — |
+
+Antes del paso 2 conviene migrar los archivos v1 a v2 (Etapa 7): así los documentos existentes también se
+consultan por la v2. Para revertir cualquier paso basta con volver la variable a su valor anterior.
+Ojo en el paso 4: la v2 reutiliza por dentro el servicio de subida y borrado de archivos (`FileUploadService`,
+`FileLifecycleService`); solo se borran el controlador v1 y lo que deje de tener uso.
 
 ## Lista por entorno
 

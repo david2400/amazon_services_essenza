@@ -33,6 +33,13 @@ public interface JpaManagedDocumentRepository extends JpaRepository<ManagedDocum
               and (:businessId is null or d.businessId = :businessId)
               and (:documentTypeId is null or d.documentTypeId = :documentTypeId)
             """)
+    Page<ManagedDocumentEntity> search(@Param("bucketAwsId") Long bucketAwsId,
+                                       @Param("status") String status,
+                                       @Param("businessEntity") String businessEntity,
+                                       @Param("businessId") String businessId,
+                                       @Param("documentTypeId") Integer documentTypeId,
+                                       Pageable pageable);
+
     @Query("""
             select d.publicId from ManagedDocumentEntity d
             where d.status = :status
@@ -41,11 +48,4 @@ public interface JpaManagedDocumentRepository extends JpaRepository<ManagedDocum
             order by d.id
             """)
     List<String> findPurgeCandidates(@Param("status") String status, @Param("before") Instant before, Pageable pageable);
-
-    Page<ManagedDocumentEntity> search(@Param("bucketAwsId") Long bucketAwsId,
-                                       @Param("status") String status,
-                                       @Param("businessEntity") String businessEntity,
-                                       @Param("businessId") String businessId,
-                                       @Param("documentTypeId") Integer documentTypeId,
-                                       Pageable pageable);
 }

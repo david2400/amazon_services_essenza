@@ -194,7 +194,9 @@ public class ManagedDocumentRepositoryAdapter implements ManagedDocumentReposito
                 .sizeBytes(entity.getSizeBytes())
                 .sha256(entity.getSha256())
                 .status(versionStatus(entity))
-                .publicUrl(entity.getPublicUrl())
+                // La URL pública solo se entrega cuando la versión pasó el antivirus: la clave lleva un
+                // UUID aleatorio, así que nadie puede abrir la imagen antes de recibir la URL.
+                .publicUrl(versionStatus(entity) == VersionStatus.AVAILABLE ? entity.getPublicUrl() : null)
                 .createdBy(entity.getUsrCrea())
                 .createdAt(entity.getCreatedAt())
                 .fileId(entity.getFileId())

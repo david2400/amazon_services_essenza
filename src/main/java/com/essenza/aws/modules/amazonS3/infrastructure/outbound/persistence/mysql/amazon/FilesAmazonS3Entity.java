@@ -74,10 +74,6 @@ public class FilesAmazonS3Entity extends AuditInfo implements Serializable {
     @Column(name = "size_bytes")
     Long sizeBytes;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "bucket_aws_id", insertable = false, updatable = false)
-    private BucketAwsEntity bucketAwsEntity;
-
     @Column(name = "days_since_creation", updatable = false, insertable = false)
     Integer daysSinceCreation;
 

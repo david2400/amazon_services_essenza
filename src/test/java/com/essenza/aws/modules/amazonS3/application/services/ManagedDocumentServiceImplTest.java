@@ -59,6 +59,7 @@ class ManagedDocumentServiceImplTest {
 
     private ManagedDocumentRepository documents;
     private DocumentAuditLog auditLog;
+    private DocumentEvents events;
     private BucketAwsRepository bucketCatalog;
     private DocumentRepository documentTypes;
     private S3ObjectRepository s3Objects;
@@ -72,6 +73,7 @@ class ManagedDocumentServiceImplTest {
     void setUp() {
         documents = mock(ManagedDocumentRepository.class);
         auditLog = mock(DocumentAuditLog.class);
+        events = mock(DocumentEvents.class);
         bucketCatalog = mock(BucketAwsRepository.class);
         documentTypes = mock(DocumentRepository.class);
         s3Objects = mock(S3ObjectRepository.class);
@@ -258,12 +260,32 @@ class ManagedDocumentServiceImplTest {
         verify(deleteFile, never()).deleteById(anyLong());
     }
 
+    // ------------------------------------------------------------ outbox atómico
+
+    @Test
+    void siNoSePuedeEncolarElEventoSeReviertenElDocumentoYElArchivo() {
+        when(uploadFile.upload(any(), anyString(), anyString(), any())).thenReturn(
+                FilesAmazonS3Dto.builder().id(520L).key("subsidio/tipo-5/2026/11/a.pdf").sizeBytes(3L).build());
+        when(documents.createWithFirstVersion(any(), any())).thenReturn(document(DocumentStatus.AVAILABLE));
+        org.mockito.Mockito.doThrow(new RuntimeException("outbox caído")).when(events).available(any(), any());
+
+        assertThatThrownBy(() -> service.create(
+                CreateManagedDocumentDto.builder().bucketAwsId(BUCKET_ID).build(), pdf("a.pdf")))
+                .hasMessageContaining("outbox caído");
+
+        // La transacción real revierte la fila; aquí se verifica que el archivo subido se libera
+        // y que no se audita un documento que no quedó.
+        verify(deleteFile).deleteById(520L);
+        verify(auditLog, never()).record(any(), any(), any());
+    }
+
     // -------------------------------------------------------------- helpers
 
     private ManagedDocumentServiceImpl newService(FileAccessPolicy policy) {
-        return new ManagedDocumentServiceImpl(documents, auditLog, mock(DocumentEvents.class), bucketCatalog, documentTypes, s3Objects, policy,
+        return new ManagedDocumentServiceImpl(documents, auditLog, events, bucketCatalog, documentTypes, s3Objects, policy,
                 uploadFile, deleteFile, presignFile, downloadFile, new SimpleMeterRegistry(), properties(),
-                new PublicDocuments(properties(), Clock.fixed(NOW, ZoneOffset.UTC)), Clock.fixed(NOW, ZoneOffset.UTC));
+                new PublicDocuments(properties(), Clock.fixed(NOW, ZoneOffset.UTC)), Clock.fixed(NOW, ZoneOffset.UTC),
+                com.essenza.aws.modules.amazonS3.application.output.transaction.TransactionRunner.direct());
     }
 
     private static AwsProperties properties() {

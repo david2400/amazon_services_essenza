@@ -156,6 +156,25 @@ programada lee la etiqueta `GuardDutyMalwareScanStatus`: `NO_THREATS_FOUND` la d
 `THREATS_FOUND`, o ningún resultado en 2 horas, la rechaza y libera su referencia. Costo de referencia en la
 documentación: USD 0,09 por GB escaneado y USD 0,215 por cada 1.000 objetos (us-east-1).
 
+Imágenes públicas: el servicio no entrega `publicUrl` hasta que la versión queda `AVAILABLE`, y la clave lleva
+un UUID aleatorio, así que nadie la conoce antes. Como defensa adicional (por ejemplo, si un contenido con
+amenaza coincide con uno ya publicado), agrega a la bucket policy esta sentencia, que bloquea la lectura de
+cualquier objeto que GuardDuty marcó como malicioso:
+
+```json
+{
+  "Sid": "DenegarObjetosConAmenaza",
+  "Effect": "Deny",
+  "Principal": "*",
+  "Action": "s3:GetObject",
+  "Resource": "arn:aws:s3:::<BUCKET>/*",
+  "Condition": {"StringEquals": {"s3:ExistingObjectTag/GuardDutyMalwareScanStatus": "THREATS_FOUND"}}
+}
+```
+
+No uses la variante "denegar si NO es `NO_THREATS_FOUND`": los objetos subidos antes de activar GuardDuty no
+tienen etiqueta y quedarían bloqueados (incluidas las imágenes de correos ya enviados).
+
 ## 10. Imágenes públicas por CloudFront (reemplaza la bucket policy pública)
 
 1. Mueve las imágenes de correo a un bucket público dedicado o deja el prefijo `email/imagenes/` y crea una

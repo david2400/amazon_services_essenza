@@ -1,7 +1,9 @@
 package com.essenza.aws.modules.amazonS3.infrastructure.outbound.storage;
 
 import com.essenza.aws.modules.amazonS3.application.output.storage.S3StorageGateway;
+import com.essenza.aws.modules.amazonS3.domain.model.PresignedPart;
 import com.essenza.aws.modules.amazonS3.domain.model.PresignedUpload;
+import com.essenza.aws.modules.amazonS3.domain.model.UploadedPart;
 import com.essenza.aws.modules.amazonS3.domain.model.S3ObjectStream;
 import com.essenza.aws.modules.amazonS3.domain.model.StoredObjectInfo;
 import com.essenza.aws.modules.amazonS3.domain.model.StoredObjectSummary;
@@ -14,7 +16,16 @@ import org.springframework.stereotype.Component;
 import software.amazon.awssdk.core.ResponseInputStream;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.AbortMultipartUploadRequest;
+import software.amazon.awssdk.services.s3.model.CompleteMultipartUploadRequest;
+import software.amazon.awssdk.services.s3.model.CompletedMultipartUpload;
+import software.amazon.awssdk.services.s3.model.CompletedPart;
+import software.amazon.awssdk.services.s3.model.CreateMultipartUploadRequest;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
+import software.amazon.awssdk.services.s3.model.NoSuchUploadException;
+import software.amazon.awssdk.services.s3.model.UploadPartRequest;
+import software.amazon.awssdk.services.s3.presigner.model.PresignedUploadPartRequest;
+import software.amazon.awssdk.services.s3.presigner.model.UploadPartPresignRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.ChecksumAlgorithm;
 import software.amazon.awssdk.services.s3.model.ChecksumMode;
@@ -36,6 +47,7 @@ import software.amazon.awssdk.services.s3.presigner.model.PresignedPutObjectRequ
 import software.amazon.awssdk.services.s3.presigner.model.PutObjectPresignRequest;
 
 import java.io.InputStream;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.HexFormat;
@@ -194,6 +206,108 @@ public class AwsS3StorageGateway implements S3StorageGateway {
             return new PresignedUpload(presigned.url().toExternalForm(), headers, presigned.expiration());
         } catch (Exception e) {
             throw translate("Failed to create presigned upload URL", e);
+        }
+    }
+
+    @Override
+    public String createMultipartUpload(String bucket, String key, String contentType) {
+        try {
+            CreateMultipartUploadRequest.Builder request = CreateMultipartUploadRequest.builder()
+                    .bucket(bucket)
+                    .key(key)
+                    .contentType(headersPolicy.resolveContentType(key, contentType));
+            String cacheControl = headersPolicy.cacheControlFor(key);
+            if (cacheControl != null) {
+                request.cacheControl(cacheControl);
+            }
+            String kmsKeyId = awsProperties.getS3().getKmsKeyId();
+            if (kmsKeyId != null && !kmsKeyId.isBlank()) {
+                request.serverSideEncryption(ServerSideEncryption.AWS_KMS)
+                        .ssekmsKeyId(kmsKeyId.trim())
+                        .bucketKeyEnabled(true);
+            }
+            return s3Client.createMultipartUpload(request.build()).uploadId();
+        } catch (Exception e) {
+            throw translate("Failed to start multipart upload in S3", e);
+        }
+    }
+
+    @Override
+    public List<PresignedPart> presignUploadParts(String bucket, String key, String uploadId, int partCount, Duration ttl) {
+        try {
+            List<PresignedPart> parts = new ArrayList<>(partCount);
+            for (int partNumber = 1; partNumber <= partCount; partNumber++) {
+                PresignedUploadPartRequest presigned = s3Presigner.presignUploadPart(UploadPartPresignRequest.builder()
+                        .signatureDuration(ttl)
+                        .uploadPartRequest(UploadPartRequest.builder()
+                                .bucket(bucket)
+                                .key(key)
+                                .uploadId(uploadId)
+                                .partNumber(partNumber)
+                                .build())
+                        .build());
+                parts.add(new PresignedPart(partNumber, presigned.url().toExternalForm()));
+            }
+            return parts;
+        } catch (Exception e) {
+            throw translate("Failed to create presigned part URLs", e);
+        }
+    }
+
+    @Override
+    public void completeMultipartUpload(String bucket, String key, String uploadId, List<UploadedPart> parts) {
+        try {
+            s3Client.completeMultipartUpload(CompleteMultipartUploadRequest.builder()
+                    .bucket(bucket)
+                    .key(key)
+                    .uploadId(uploadId)
+                    .multipartUpload(CompletedMultipartUpload.builder()
+                            .parts(parts.stream()
+                                    .map(part -> CompletedPart.builder().partNumber(part.partNumber()).eTag(part.eTag()).build())
+                                    .toList())
+                            .build())
+                    .build());
+        } catch (S3Exception e) {
+            // InvalidPart / InvalidPartOrder / EntityTooSmall: el cliente mandó partes que no corresponden.
+            String code = e.awsErrorDetails() != null ? e.awsErrorDetails().errorCode() : null;
+            if (code != null && (code.startsWith("InvalidPart") || "EntityTooSmall".equals(code))) {
+                throw new IllegalArgumentException("Las partes de la carga no son válidas (" + code + ")");
+            }
+            throw translate("Failed to complete multipart upload in S3", e);
+        } catch (Exception e) {
+            throw translate("Failed to complete multipart upload in S3", e);
+        }
+    }
+
+    @Override
+    public void abortMultipartUpload(String bucket, String key, String uploadId) {
+        try {
+            s3Client.abortMultipartUpload(AbortMultipartUploadRequest.builder()
+                    .bucket(bucket)
+                    .key(key)
+                    .uploadId(uploadId)
+                    .build());
+        } catch (NoSuchUploadException e) {
+            // Ya completada o abortada.
+        } catch (Exception e) {
+            throw translate("Failed to abort multipart upload in S3", e);
+        }
+    }
+
+    @Override
+    public String sha256Hex(String bucket, String key) {
+        try (ResponseInputStream<GetObjectResponse> in = s3Client.getObject(GetObjectRequest.builder()
+                .bucket(bucket)
+                .key(key)
+                .build())) {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            byte[] buffer = new byte[1024 * 1024];
+            for (int read; (read = in.read(buffer)) != -1; ) {
+                digest.update(buffer, 0, read);
+            }
+            return HexFormat.of().formatHex(digest.digest());
+        } catch (Exception e) {
+            throw translate("Failed to read object from S3", e);
         }
     }
 

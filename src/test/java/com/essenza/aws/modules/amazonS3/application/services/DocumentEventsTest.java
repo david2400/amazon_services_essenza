@@ -66,11 +66,12 @@ class DocumentEventsTest {
     }
 
     @Test
-    void unFalloAlEncolarNoInterrumpeLaOperacion() {
+    void unFalloAlEncolarSePropagaParaRevertirLaOperacion() {
         when(buckets.findById(7L)).thenReturn(Optional.empty());
         doThrow(new RuntimeException("bd caída")).when(outbox).enqueue(any());
 
+        // Se llama dentro de la transacción del cambio: la excepción la revierte.
         assertThatCode(() -> events.deleted(ManagedDocumentDto.builder().id("doc-1").bucketAwsId(7L).build()))
-                .doesNotThrowAnyException();
+                .hasMessage("bd caída");
     }
 }

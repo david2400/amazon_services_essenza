@@ -127,12 +127,48 @@ public class AwsProperties {
         @NotNull
         private Scan scan = new Scan();
 
+        /** Límite de peticiones por aplicativo en las APIs de archivos (v1 y v2). */
+        @NotNull
+        private RateLimit rateLimit = new RateLimit();
+
+        @Data
+        public static class RateLimit {
+            /** Variable: AWS_S3_RATE_LIMIT_ENABLED. Apagado por defecto: medir antes de activar. */
+            private boolean enabled = false;
+
+            /** Peticiones por minuto sostenidas por aplicativo (y por réplica). */
+            @jakarta.validation.constraints.Positive
+            private int requestsPerMinute = 600;
+
+            /** Ráfaga: peticiones seguidas permitidas antes de que aplique el ritmo. */
+            @jakarta.validation.constraints.Positive
+            private int burst = 100;
+
+            /** Límites propios por aplicativo (claim application o sujeto); 0 = sin límite. */
+            private java.util.Map<String, Integer> overrides = new java.util.HashMap<>();
+        }
+
         /** Retiro gradual de la API v1 (/files-amazon). */
         @NotNull
         private V1 v1 = new V1();
 
         @Data
         public static class V1 {
+            /**
+             * Etapas del retiro: ACTIVE (normal), READ_ONLY (solo GET: no se suben ni cambian archivos; 410 a lo
+             * demás), DISABLED (410 a todo). Reversible en cualquier momento. Variable: AWS_S3_V1_MODE.
+             */
+            public enum Mode { ACTIVE, READ_ONLY, DISABLED }
+
+            @NotNull
+            private Mode mode = Mode.ACTIVE;
+
+            /**
+             * Aplicativos (claim application o sujeto, como en la métrica s3.v1.requests) que pueden seguir usando
+             * la v1 completa mientras terminan de migrar. Variable: AWS_S3_V1_EXEMPT_CALLERS (separados por coma).
+             */
+            private List<String> exemptCallers = new ArrayList<>();
+
             /** Envía las cabeceras Deprecation/Sunset/Link en la v1. Variable: AWS_S3_V1_DEPRECATED. */
             private boolean deprecated = false;
 
@@ -169,6 +205,28 @@ public class AwsProperties {
             /** Tamaño máximo de un PUT directo (S3 admite hasta 5 GB en un solo PUT). */
             @Min(1)
             private long maxSizeBytes = 5L * 1024 * 1024 * 1024;
+
+            /**
+             * Desde este tamaño la carga es por partes (multipart): reanudable y sin el límite de 5 GB.
+             * Variable: AWS_S3_MULTIPART_THRESHOLD_BYTES.
+             */
+            @Min(5L * 1024 * 1024)
+            private long multipartThresholdBytes = 100L * 1024 * 1024;
+
+            /** Tamaño de cada parte (mínimo 5 MB, regla de S3). Se agranda solo si harían falta más de 10.000 partes. */
+            @Min(5L * 1024 * 1024)
+            private long partSizeBytes = 64L * 1024 * 1024;
+
+            /**
+             * Tamaño máximo de una carga por partes. Al completar, el servicio lee el objeto entero para
+             * verificar su SHA-256 (≈ 30–60 s por cada 5 GB). Variable: AWS_S3_MULTIPART_MAX_SIZE_BYTES.
+             */
+            @Min(1)
+            private long multipartMaxSizeBytes = 50L * 1024 * 1024 * 1024;
+
+            /** Vigencia de las URLs de las partes (los archivos grandes tardan en subir). */
+            @NotNull
+            private Duration multipartTtl = Duration.ofHours(6);
 
             /** Bytes que se leen del objeto subido para detectar su tipo real. */
             @Min(512)

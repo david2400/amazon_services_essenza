@@ -47,6 +47,9 @@ public class SnsDocumentEventPublisher implements DocumentEventPublisher {
             if (event.bucketAwsId() != null) {
                 attributes.put("bucketAwsId", text(String.valueOf(event.bucketAwsId())));
             }
+            if (event.requestId() != null) {
+                attributes.put("requestId", text(event.requestId()));
+            }
             snsClient.publish(PublishRequest.builder()
                     .topicArn(topicArn.trim())
                     .subject(event.type())

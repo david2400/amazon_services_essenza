@@ -73,7 +73,8 @@ class DocumentMaintenanceServiceTest {
         outbox = mock(DocumentEventOutbox.class);
         publisher = mock(DocumentEventPublisher.class);
         service = new DocumentMaintenanceService(documents, sessions, files, s3Objects, bucketCatalog, storage,
-                deleteFile, auditLog, mock(DocumentEvents.class), outbox, publisher, properties, new SimpleMeterRegistry(), Clock.fixed(NOW, ZoneOffset.UTC));
+                deleteFile, auditLog, mock(DocumentEvents.class), outbox, publisher, properties, new SimpleMeterRegistry(), Clock.fixed(NOW, ZoneOffset.UTC),
+                com.essenza.aws.modules.amazonS3.application.output.transaction.TransactionRunner.direct());
         when(bucketCatalog.findById(7L)).thenReturn(Optional.of(BucketAwsDto.builder().id(7L).bucketName("b").build()));
     }
 

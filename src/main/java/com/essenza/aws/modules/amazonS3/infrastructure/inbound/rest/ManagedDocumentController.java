@@ -8,6 +8,8 @@ import com.essenza.aws.modules.amazonS3.application.input.managed_document.GetMa
 import com.essenza.aws.modules.amazonS3.application.input.managed_document.ListDocumentVersionsUseCase;
 import com.essenza.aws.modules.amazonS3.application.input.managed_document.MigrateV1FilesUseCase;
 import com.essenza.aws.modules.amazonS3.application.input.managed_document.ReconcileStorageUseCase;
+import com.essenza.aws.modules.amazonS3.domain.dto.managed_document.OrphanCleanupRequestDto;
+import com.essenza.aws.modules.amazonS3.domain.dto.managed_document.OrphanCleanupResultDto;
 import com.essenza.aws.modules.amazonS3.application.input.managed_document.SearchManagedDocumentsUseCase;
 import com.essenza.aws.modules.amazonS3.application.input.managed_document.SetLegalHoldUseCase;
 import com.essenza.aws.modules.amazonS3.application.input.managed_document.StreamDocumentContentUseCase;
@@ -47,6 +49,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -208,6 +211,18 @@ public class ManagedDocumentController {
     public ReconciliationReportDto reconcile(@RequestParam("bucketAwsId") @NotNull @Min(1) Long bucketAwsId,
                                              @RequestParam(value = "maxObjects", defaultValue = "10000") @Min(1) @Max(100000) int maxObjects) {
         return reconcileStorage.reconcile(bucketAwsId, maxObjects);
+    }
+
+    @PostMapping("/reconciliation/orphans/delete")
+    @Operation(summary = "Borrar huérfanos de S3 (simulación por defecto)",
+            description = "Recibe claves de orphanKeys del reporte. Cada una se verifica de nuevo (dentro de la carpeta "
+                    + "del proyecto, sin registro en s3_objects ni amazon_s3_files, más de 24 h) antes de borrar. "
+                    + "dryRun=true (por defecto) no borra: muestra lo que haría. Con versionado en el bucket, el borrado "
+                    + "deja un marcador y la versión anterior se puede recuperar hasta que la expire el lifecycle.")
+    public OrphanCleanupResultDto deleteOrphans(@RequestParam("bucketAwsId") @NotNull @Min(1) Long bucketAwsId,
+                                                @RequestParam(value = "dryRun", defaultValue = "true") boolean dryRun,
+                                                @Valid @RequestBody OrphanCleanupRequestDto request) {
+        return reconcileStorage.deleteOrphans(bucketAwsId, request.keys(), dryRun);
     }
 
     private Map<String, String> parseMetadata(String json) {

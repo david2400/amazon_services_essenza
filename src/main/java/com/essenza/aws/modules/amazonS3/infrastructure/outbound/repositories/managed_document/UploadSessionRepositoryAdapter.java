@@ -45,6 +45,8 @@ public class UploadSessionRepositoryAdapter implements UploadSessionRepository {
         entity.setSha256(session.sha256());
         entity.setStatus(UploadSession.PENDING);
         entity.setExpiresAt(session.expiresAt());
+        entity.setMultipartUploadId(session.multipartUploadId());
+        entity.setPartSizeBytes(session.partSizeBytes());
         return toModel(sessions.save(entity));
     }
 
@@ -81,7 +83,7 @@ public class UploadSessionRepositoryAdapter implements UploadSessionRepository {
         return new UploadSession(e.getPublicId(), e.getBucketAwsId(), e.getDocumentPublicId(), e.getDocumentTypeId(),
                 e.getBusinessEntity(), e.getBusinessId(), toMap(e.getMetadataJson()), e.getObjectKey(),
                 e.getOriginalName(), e.getDeclaredContentType(), e.getSizeBytes(), e.getSha256(), e.getStatus(),
-                e.getExpiresAt(), e.getResultDocumentPublicId());
+                e.getExpiresAt(), e.getResultDocumentPublicId(), e.getMultipartUploadId(), e.getPartSizeBytes());
     }
 
     private String toJson(Map<String, String> metadata) {

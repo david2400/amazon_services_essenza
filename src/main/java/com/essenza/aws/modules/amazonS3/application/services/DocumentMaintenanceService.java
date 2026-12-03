@@ -1,5 +1,6 @@
 package com.essenza.aws.modules.amazonS3.application.services;
 
+import com.essenza.aws.modules.amazonS3.application.output.transaction.TransactionRunner;
 import com.essenza.aws.modules.amazonS3.application.input.files_amazon.DeleteFilesAmazonS3UseCase;
 import com.essenza.aws.modules.amazonS3.application.output.events.DocumentEventOutbox;
 import com.essenza.aws.modules.amazonS3.application.output.events.DocumentEventPublisher;
@@ -59,6 +60,7 @@ public class DocumentMaintenanceService {
     private final AwsProperties awsProperties;
     private final MeterRegistry meterRegistry;
     private final Clock clock;
+    private final TransactionRunner transactions;
 
     /**
      * Purga física: documentos borrados hace más de {@code purge-after-days} y sin retención legal.
@@ -72,13 +74,19 @@ public class DocumentMaintenanceService {
         int purged = 0;
         for (String documentId : documents.findPurgeCandidates(before, config.getBatchSize())) {
             try {
-                List<Long> fileIds = documents.markPurged(documentId);
+                List<Long> fileIds = transactions.inTransaction(() -> {
+                    List<Long> released = documents.markPurged(documentId);
+                    if (!released.isEmpty()) {
+                        events.byId(DocumentEvent.PURGED, documentId, null, null);
+                    }
+                    return released;
+                });
                 if (fileIds.isEmpty()) {
                     continue;
                 }
+                // Fuera de la transacción: puede borrar objetos en S3.
                 fileIds.forEach(this::releaseQuietly);
                 auditLog.record(documentId, null, "PURGED");
-                events.byId(DocumentEvent.PURGED, documentId, null, null);
                 purged++;
             } catch (RuntimeException e) {
                 log.error("No se pudo purgar el documento {}: {}", documentId, e.getMessage(), e);
@@ -112,15 +120,20 @@ public class DocumentMaintenanceService {
                 boolean timedOut = pending.createdAt() != null
                         && pending.createdAt().plus(config.getTimeout()).isBefore(Instant.now(clock));
                 if (clean) {
-                    documents.resolveScan(pending.versionId(), true);
+                    transactions.inTransaction(() -> {
+                        documents.resolveScan(pending.versionId(), true);
+                        events.byId(DocumentEvent.AVAILABLE, pending.documentId(), pending.versionNo(), null);
+                    });
                     auditLog.record(pending.documentId(), pending.versionNo(), "SCAN_CLEAN");
-                    events.byId(DocumentEvent.AVAILABLE, pending.documentId(), pending.versionNo(), null);
                 } else if (threat || timedOut) {
-                    documents.resolveScan(pending.versionId(), false);
+                    transactions.inTransaction(() -> {
+                        documents.resolveScan(pending.versionId(), false);
+                        events.byId(DocumentEvent.REJECTED, pending.documentId(), pending.versionNo(),
+                                threat ? "malware" : "scan-timeout");
+                    });
+                    // Fuera de la transacción: puede borrar el objeto en S3.
                     releaseQuietly(pending.fileId());
                     auditLog.record(pending.documentId(), pending.versionNo(), threat ? "SCAN_THREAT" : "SCAN_TIMEOUT");
-                    events.byId(DocumentEvent.REJECTED, pending.documentId(), pending.versionNo(),
-                            threat ? "malware" : "scan-timeout");
                     meterRegistry.counter("documents.scan.rejected", "reason", threat ? "threat" : "timeout").increment();
                     log.warn("Versión {} del documento {} rechazada por antivirus ({})",
                             pending.versionNo(), pending.documentId(), verdict.orElse("sin resultado"));
@@ -150,6 +163,10 @@ public class DocumentMaintenanceService {
                 }
                 bucketCatalog.findById(session.bucketAwsId()).ifPresent(bucket -> {
                     try {
+                        if (session.multipart()) {
+                            // Partes sueltas de una carga por partes abandonada (cuestan almacenamiento).
+                            storage.abortMultipartUpload(bucket.getBucketName(), session.objectKey(), session.multipartUploadId());
+                        }
                         storage.delete(bucket.getBucketName(), session.objectKey());
                     } catch (RuntimeException e) {
                         log.warn("No se pudo borrar s3://{}/{}: {}", bucket.getBucketName(), session.objectKey(), e.getMessage());

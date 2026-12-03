@@ -60,12 +60,25 @@ aws:
     # Carga directa a S3 (API v2): vigencia de la URL de subida.
     direct-upload:
       ttl: ${AWS_S3_DIRECT_UPLOAD_TTL:15m}
+      # Desde este tamano la carga es por partes (sin el limite de 5 GB de un PUT). Ver docs/API_V2_GUIA.md.
+      multipart-threshold-bytes: ${AWS_S3_MULTIPART_THRESHOLD_BYTES:104857600}
+      multipart-max-size-bytes: ${AWS_S3_MULTIPART_MAX_SIZE_BYTES:53687091200}
+      multipart-ttl: ${AWS_S3_MULTIPART_TTL:6h}
     # Antivirus: off | guardduty (GuardDuty Malware Protection for S3 etiqueta cada objeto).
     scan:
       mode: ${AWS_S3_SCAN_MODE:off}
+    # Limite de peticiones por aplicativo (v1 y v2), por replica. 429 + Retry-After al superarlo.
+    # Limites propios: aws.s3.rate-limit.overrides.<aplicativo>=<por minuto> (0 = sin limite).
+    rate-limit:
+      enabled: ${AWS_S3_RATE_LIMIT_ENABLED:false}
+      requests-per-minute: ${AWS_S3_RATE_LIMIT_PER_MINUTE:600}
+      burst: ${AWS_S3_RATE_LIMIT_BURST:100}
     # Retiro gradual de la v1 (/files-amazon): cabeceras Deprecation/Sunset/Link. El uso por aplicativo
     # se mide siempre (metrica s3.v1.requests y log [v1-uso]).
     v1:
+      # ACTIVE | READ_ONLY (solo GET) | DISABLED (410). Exentos: aplicativos que aun migran.
+      mode: ${AWS_S3_V1_MODE:active}
+      exempt-callers: ${AWS_S3_V1_EXEMPT_CALLERS:}
       deprecated: ${AWS_S3_V1_DEPRECATED:false}
       deprecated-since: ${AWS_S3_V1_DEPRECATED_SINCE:}
       sunset: ${AWS_S3_V1_SUNSET:}
@@ -83,3 +96,19 @@ aws:
       mode: ${AWS_S3_AUTHZ_MODE:observe}
       application-claim: ${AWS_S3_AUTHZ_APPLICATION_CLAIM:user_application_id}
       service-tokens-bypass: ${AWS_S3_AUTHZ_SERVICE_TOKENS_BYPASS:true}
+
+# Cada linea de log lleva el X-Request-Id de la peticion (o el id de la tarea programada).
+logging:
+  pattern:
+    level: "%5p [%X{requestId:-}]"
+
+# Actuator: /health publico (balanceador); /metrics con token. Ver docs/OBSERVABILIDAD.md.
+management:
+  endpoints:
+    web:
+      exposure:
+        include: ${MANAGEMENT_ENDPOINTS:health,info,metrics}
+  endpoint:
+    health:
+      probes:
+        enabled: true

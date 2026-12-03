@@ -26,8 +26,9 @@ import java.io.Serializable;
                 @UniqueConstraint(name = "uk_s3_objects_bucket_active_hash", columnNames = {"bucket_aws_id", "active_hash"})
         },
         indexes = {
-                @Index(name = "idx_s3_objects_hash", columnList = "bucket_aws_id, content_hash"),
-                @Index(name = "idx_s3_objects_object_key", columnList = "object_key")
+                // Sin índice en object_key: varchar(1024) en utf8mb4 supera los 3072 bytes de un índice
+                // de MySQL, y ninguna consulta busca por la clave.
+                @Index(name = "idx_s3_objects_hash", columnList = "bucket_aws_id, content_hash")
         })
 @Entity
 public class S3ObjectEntity extends AuditInfo implements Serializable {

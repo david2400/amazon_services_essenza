@@ -28,7 +28,7 @@ class SnsDocumentEventPublisherTest {
             sns, new ObjectMapper().registerModule(new JavaTimeModule()), properties, new SimpleMeterRegistry());
 
     private static final DocumentEvent EVENT = new DocumentEvent(DocumentEvent.AVAILABLE, "doc-1", 7L, 10,
-            "AFILIADO", "123", 1, null, Instant.parse("2026-11-20T15:00:00Z"));
+            "AFILIADO", "123", 1, null, Instant.parse("2026-11-20T15:00:00Z"), "notif-req-0001");
 
     @Test
     void sinTopicoConfiguradoNoPublica() {
@@ -49,6 +49,7 @@ class SnsDocumentEventPublisherTest {
         assertThat(request.getValue().messageAttributes().get("eventId").stringValue()).isEqualTo("ev-1");
         assertThat(request.getValue().messageAttributes().get("eventType").stringValue()).isEqualTo("DocumentAvailable");
         assertThat(request.getValue().messageAttributes().get("applicationId").stringValue()).isEqualTo("10");
+        assertThat(request.getValue().messageAttributes().get("requestId").stringValue()).isEqualTo("notif-req-0001");
         assertThat(request.getValue().message()).contains("\"documentId\":\"doc-1\"");
     }
 

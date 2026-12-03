@@ -1,5 +1,6 @@
 package com.essenza.aws.modules.amazonS3.application.services;
 
+import com.essenza.aws.modules.amazonS3.application.output.transaction.TransactionRunner;
 import com.essenza.aws.modules.amazonS3.application.input.files_amazon.CreatePresignedGetUrlUseCase;
 import com.essenza.aws.modules.amazonS3.application.input.files_amazon.DeleteFilesAmazonS3UseCase;
 import com.essenza.aws.modules.amazonS3.application.input.files_amazon.DownloadFileUseCase;
@@ -96,6 +97,7 @@ public class ManagedDocumentServiceImpl implements
     private final AwsProperties awsProperties;
     private final PublicDocuments publicDocuments;
     private final Clock clock;
+    private final TransactionRunner transactions;
 
     @Override
     public ManagedDocumentDto create(CreateManagedDocumentDto input, MultipartFile file) {
@@ -114,15 +116,19 @@ public class ManagedDocumentServiceImpl implements
                 type.map(this::expiration).orElse(null));
         ManagedDocumentDto created;
         try {
-            created = documents.createWithFirstVersion(document, versionOf(stored, file, publicUrl));
+            NewDocumentVersion version = versionOf(stored, file, publicUrl);
+            created = transactions.inTransaction(() -> {
+                ManagedDocumentDto result = documents.createWithFirstVersion(document, version);
+                if (result.getStatus() == DocumentStatus.AVAILABLE) {
+                    events.available(result, 1);
+                }
+                return result;
+            });
         } catch (RuntimeException e) {
             compensate(stored);
             throw e;
         }
         auditLog.record(created.getId(), 1, "CREATED");
-        if (created.getStatus() == DocumentStatus.AVAILABLE) {
-            events.available(created, 1);
-        }
         meterRegistry.counter("documents.created", "result", "success").increment();
         log.info("Documento {} creado en bucket_aws_id {} (referencia {})", created.getId(), bucket.getId(), stored.getId());
         return created;
@@ -143,15 +149,19 @@ public class ManagedDocumentServiceImpl implements
         String publicUrl = publicUrlOf(bucket, stored, isPublic);
         ManagedDocumentDto updated;
         try {
-            updated = documents.addVersion(documentId, versionOf(stored, file, publicUrl));
+            NewDocumentVersion version = versionOf(stored, file, publicUrl);
+            updated = transactions.inTransaction(() -> {
+                ManagedDocumentDto result = documents.addVersion(documentId, version);
+                if (version.status() == VersionStatus.AVAILABLE) {
+                    events.available(result, result.getCurrentVersion());
+                }
+                return result;
+            });
         } catch (RuntimeException e) {
             compensate(stored);
             throw e;
         }
         auditLog.record(documentId, updated.getCurrentVersion(), "VERSION_ADDED");
-        if (initialVersionStatus() == VersionStatus.AVAILABLE) {
-            events.available(updated, updated.getCurrentVersion());
-        }
         meterRegistry.counter("documents.versions.added", "result", "success").increment();
         return updated;
     }
@@ -204,9 +214,12 @@ public class ManagedDocumentServiceImpl implements
         if (current.getStatus() == DocumentStatus.DELETED || current.getStatus() == DocumentStatus.PURGED) {
             return current;
         }
-        ManagedDocumentDto deleted = documents.markDeleted(documentId);
+        ManagedDocumentDto deleted = transactions.inTransaction(() -> {
+            ManagedDocumentDto result = documents.markDeleted(documentId);
+            events.deleted(result);
+            return result;
+        });
         auditLog.record(documentId, deleted.getCurrentVersion(), "DELETED");
-        events.deleted(deleted);
         meterRegistry.counter("documents.deleted", "result", "success").increment();
         return deleted;
     }
